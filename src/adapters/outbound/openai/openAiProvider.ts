@@ -125,7 +125,9 @@ export class OpenAiProvider implements LlmProviderPort {
       },
     ];
 
-    for (let tentativa = 0; tentativa < 3; tentativa += 1) {
+    const limiteDeVoltas = 15;
+
+    for (let tentativa = 0; tentativa < limiteDeVoltas; tentativa += 1) {
       const response = await this.fetcher("https://api.openai.com/v1/responses", {
         method: "POST",
         headers: {
@@ -138,7 +140,7 @@ export class OpenAiProvider implements LlmProviderPort {
           instructions: buildSystemInstructions(),
           tools: request.tools,
           tool_choice: "auto",
-          parallel_tool_calls: false,
+          parallel_tool_calls: true,
           input,
         }),
       });

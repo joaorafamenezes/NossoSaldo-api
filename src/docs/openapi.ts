@@ -445,6 +445,7 @@ export const openApiSpec = {
           },
           "400": { description: "Payload invalido", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           "401": { description: "Credenciais invalidas", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+          "429": { description: "Muitas tentativas", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
         },
       },
     },
@@ -459,6 +460,7 @@ export const openApiSpec = {
         responses: {
           "202": { description: "Solicitacao aceita" },
           "400": { description: "Payload invalido", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+          "429": { description: "Muitas tentativas", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
         },
       },
     },
@@ -473,6 +475,7 @@ export const openApiSpec = {
         responses: {
           "202": { description: "Solicitacao aceita" },
           "400": { description: "Payload invalido", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+          "429": { description: "Muitas tentativas", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
         },
       },
     },
@@ -1058,6 +1061,7 @@ export const openApiSpec = {
           "200": { description: "Consulta respondida com sucesso" },
           "401": { description: "Nao autorizado", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           "422": { description: "Pergunta invalida", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+          "429": { description: "Muitas tentativas", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           "502": { description: "Falha no provedor de IA", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           "503": { description: "Provedor de IA nao configurado", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
         },

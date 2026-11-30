@@ -140,6 +140,8 @@ const financialTools: LlmFunctionTool[] = [
         cartao: { type: "string", description: "Nome do cartao de credito caso a compra tenha sido no cartao, ex: Nubank, Inter." },
         numeroParcelas: { type: "integer", minimum: 1, maximum: 48, description: "Quantidade de parcelas se for compra parcelada (padrao: 1)." },
         observacao: { type: "string", description: "Observacao adicional opcional." },
+        status: { type: "string", enum: ["pendente", "pago"], description: "Status inicial. Use pago quando o usuario disser que o lancamento ja foi pago. Padrao: pendente." },
+        dataPagamento: { type: "string", description: "Data do pagamento no formato YYYY-MM-DD quando o status for pago. Se omitida, usa a data de vencimento." },
       },
       required: ["descricao", "valor"],
       additionalProperties: false,
@@ -683,16 +685,26 @@ export class IaService {
           const competencia = new Date(Date.UTC(dataVencimento.getUTCFullYear(), dataVencimento.getUTCMonth(), 1));
           const numParcelas = typeof args.numeroParcelas === "number" ? Math.max(1, args.numeroParcelas) : 1;
 
+          if (args.status !== undefined && args.status !== "pendente" && args.status !== "pago") {
+            return { erro: "O status do lancamento deve ser pendente ou pago." };
+          }
+
+          const status = args.status === "pago" ? "pago" : "pendente";
+          const dataPagamento = status === "pago"
+            ? new Date(args.dataPagamento ?? args.dataVencimento ?? dataVencimento)
+            : undefined;
+
           const created = await this.gastoServ.criarGastoUsuarioLogado({
             descricao: args.descricao,
             tipo: args.tipo || "despesa",
-            status: "pendente",
+            status,
             origemLancamento: numParcelas > 1 ? "parcelado" : "unico",
             numeroParcelas: numParcelas,
             naoCompartilhar: false,
             valor: Number(args.valor),
             competencia,
             dataVencimento,
+            dataPagamento,
             observacao: args.observacao ?? undefined,
             categoriaId: cat?.id || (await this.resolverCategoria("Geral"))?.id,
             cartaoCreditoId: cartao?.id ?? undefined,

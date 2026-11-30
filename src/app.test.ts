@@ -1,3 +1,4 @@
+import { gzipSync } from "zlib";
 import request from "supertest";
 import createHttpError from "http-errors";
 import { API_PREFIX } from "./config/apiVersion";
@@ -124,5 +125,42 @@ describe("app error middleware", () => {
         },
       }),
     );
+  });
+
+  it("should keep serving after a compressed body with trailing bytes", async () => {
+    jest.doMock("./routers/mainrouter", () => {
+      const express = require("express");
+      const router = express.Router();
+
+      router.post("/eco", (req: { body: unknown }, res: { status: (code: number) => { json: (body: unknown) => void } }) => {
+        res.status(200).json({ recebido: req.body });
+      });
+
+      return { router };
+    });
+
+    const { app } = await import("./app");
+    const json = Buffer.from(JSON.stringify({ ok: true }));
+    const comprimidoComSobra = Buffer.concat([gzipSync(json), Buffer.from([0x00])]);
+
+    const valido = await request(app)
+      .post(`${API_PREFIX}/eco`)
+      .set("Content-Type", "application/json")
+      .send({ ok: true });
+
+    expect(valido.status).toBe(200);
+    expect(valido.body).toEqual({ recebido: { ok: true } });
+
+    const abusivo = await request(app)
+      .post(`${API_PREFIX}/eco`)
+      .set("Content-Type", "application/json")
+      .set("Content-Encoding", "gzip")
+      .send(comprimidoComSobra);
+
+    expect(abusivo.status).toBeGreaterThanOrEqual(400);
+    expect(abusivo.status).toBeLessThan(500);
+
+    const health = await request(app).get("/health");
+    expect(health.status).toBe(200);
   });
 });

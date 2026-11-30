@@ -9,6 +9,8 @@ import { router } from "./routers/mainrouter";
 
 const app = express();
 
+app.set("trust proxy", 1);
+
 function resolveErrorCode(err: unknown, statusCode: number) {
   if (isHttpError(err) && "code" in err && typeof err.code === "string") {
     return err.code;
@@ -21,6 +23,7 @@ function resolveErrorCode(err: unknown, statusCode: number) {
     404: "NOT_FOUND",
     409: "CONFLICT",
     422: "VALIDATION_ERROR",
+    429: "TOO_MANY_REQUESTS",
     503: "SERVICE_UNAVAILABLE",
     500: "INTERNAL_SERVER_ERROR",
   };

@@ -274,6 +274,53 @@ describe("IaService", () => {
     expect(gastoServ.criarGastoUsuarioLogado).toHaveBeenCalledWith(expect.objectContaining({
       descricao: "Almoco",
       valor: 45,
+      status: "pendente",
+      responsavelId: "user-1",
+    }));
+  });
+
+  it("cria o gasto ja pago quando a IA informa o status", async () => {
+    const gastoRepo = { listarGastosPorResponsavelId: jest.fn().mockResolvedValue([]) };
+    const gastoServ = { criarGastoUsuarioLogado: jest.fn().mockResolvedValue({ id: "gasto-pago", descricao: "Conta de luz", valor: 99.9, status: "pago" }) };
+    const categoriaServ = { buscarTodasCategorias: jest.fn().mockResolvedValue([{ id: "cat-contas", descricao: "Contas" }]) };
+    const cartaoServ = { listarCartoesCreditoPorUsuario: jest.fn().mockResolvedValue([]) };
+
+    const provider = {
+      responder: jest.fn(),
+      responderComFuncoes: jest.fn().mockImplementation(async ({ execute }: { execute: (name: string, args: string) => Promise<unknown> }) => {
+        const res = await execute("criar_gasto", JSON.stringify({
+          descricao: "Conta de luz",
+          valor: 99.9,
+          categoria: "Contas",
+          status: "pago",
+          dataVencimento: "2026-07-22",
+          dataPagamento: "2026-07-22",
+        }));
+        expect(res).toMatchObject({ sucesso: true });
+        return "Conta de luz cadastrada como paga.";
+      }),
+    };
+    const configuracoes = { buscarPorUsuarioId: jest.fn().mockResolvedValue({ provedor: "openai", modelo: "test", chaveCriptografada: "c", iv: "iv", authTag: "t" }) };
+    const conversas = { criar: jest.fn().mockResolvedValue({ id: "h-pago", createdAt: new Date() }) };
+
+    const service = new IaService(
+      gastoRepo as any,
+      jest.fn().mockReturnValue(provider),
+      configuracoes as any,
+      { decrypt: jest.fn().mockReturnValue("key") } as any,
+      conversas as any,
+      gastoServ as any,
+      categoriaServ as any,
+      cartaoServ as any,
+      {} as any,
+    );
+
+    await service.consultar("Cadastre um gasto de luz de julho como pago", "user-1");
+    expect(gastoServ.criarGastoUsuarioLogado).toHaveBeenCalledWith(expect.objectContaining({
+      descricao: "Conta de luz",
+      status: "pago",
+      dataVencimento: new Date("2026-07-22"),
+      dataPagamento: new Date("2026-07-22"),
       responsavelId: "user-1",
     }));
   });

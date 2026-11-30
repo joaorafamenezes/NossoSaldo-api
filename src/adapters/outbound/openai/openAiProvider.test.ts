@@ -116,10 +116,42 @@ describe("OpenAiProvider", () => {
     }));
     await expect(invalidCall.responderComFuncoes({ question: "Liste", tools: [], execute: jest.fn() })).rejects.toMatchObject({ statusCode: 502 });
 
-    const repeatedCalls = new OpenAiProvider("test-key", "test-model", jest.fn().mockResolvedValue({
+    const fetcher = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ output: [{ type: "function_call", name: "listar_gastos", call_id: "call-1", arguments: "{}" }] }),
-    }));
-    await expect(repeatedCalls.responderComFuncoes({ question: "Liste", tools: [], execute: jest.fn() })).rejects.toMatchObject({ statusCode: 502 });
+    });
+    const repeatedCalls = new OpenAiProvider("test-key", "test-model", fetcher);
+    await expect(repeatedCalls.responderComFuncoes({ question: "Liste", tools: [], execute: jest.fn() })).rejects.toMatchObject({
+      statusCode: 502,
+      message: "A consulta excedeu o limite de funcoes permitidas.",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(15);
+  });
+
+  it("executa varias funcoes na mesma volta antes de pedir o texto final", async () => {
+    const fetcher = jest.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          output: [
+            { type: "function_call", name: "criar_gasto", call_id: "call-1", arguments: "{\"descricao\":\"Internet\"}" },
+            { type: "function_call", name: "criar_gasto", call_id: "call-2", arguments: "{\"descricao\":\"IR 2026\"}" },
+            { type: "function_call", name: "criar_gasto", call_id: "call-3", arguments: "{\"descricao\":\"Negociacao ITAU\"}" },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ output_text: "Tres gastos criados." }),
+      });
+    const provider = new OpenAiProvider("test-key", "test-model", fetcher);
+    const execute = jest.fn().mockResolvedValue({ sucesso: true });
+
+    await expect(provider.responderComFuncoes({ question: "Crie os tres", tools: [], execute })).resolves.toBe("Tres gastos criados.");
+
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).parallel_tool_calls).toBe(true);
+    expect(fetcher.mock.calls[1][1].body).toContain("call-3");
   });
 });
