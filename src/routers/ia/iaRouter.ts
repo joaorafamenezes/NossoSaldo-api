@@ -4,6 +4,7 @@ import { validateUser } from "../middlewares/usuarioMiddleware";
 import { consultarIaSchema } from "../../schemas/ia/consultarIaSchema";
 import { configurarIaSchema } from "../../schemas/ia/configurarIaSchema";
 import { iaController } from "../../controllers/ia/iaController";
+import { limiteConsultaIa } from "../middlewares/limiteConsultaIa";
 
 const iaRouter = Router();
 
@@ -26,6 +27,7 @@ iaRouter.post(
   "/ia/consultas",
   validarToken,
   validateUser(consultarIaSchema),
+  limiteConsultaIa,
   (req, res, next) => iaController.consultar(req, res, next),
 );
 

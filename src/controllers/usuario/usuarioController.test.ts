@@ -3,6 +3,7 @@ import { usuarioControler } from "./usuarioController";
 import { usuarioService } from "../../services/usuario/usuarioService";
 import iCriarUsuarioSchema from "../../@types/usuario/iCriarUsuario";
 import { StatusCodes } from "http-status-codes";
+import { MENSAGEM_LIMITE, tentativas } from "../../secure/tentativas";
 
 jest.mock("../../services/usuario/usuarioService");
 
@@ -34,6 +35,8 @@ describe("UsuarioController", () => {
   };
 
   beforeEach(() => {
+    tentativas.limpar();
+
     mockRequest = {
       body: {
         nome: "Joao Silva",
@@ -41,6 +44,7 @@ describe("UsuarioController", () => {
         senha: "senha123",
       } as iCriarUsuarioSchema,
       query: {},
+      ip: "203.0.113.10",
     };
 
     mockResponse = {
@@ -119,6 +123,70 @@ describe("UsuarioController", () => {
         message: "Login ou senha incorretos",
       }),
     );
+  });
+
+  it("should keep the fifth failed login as invalid credentials and block the next one", async () => {
+    mockRequest.body = mockLoginPayload;
+    (usuarioService.login as jest.Mock).mockResolvedValue(null);
+
+    for (let falha = 0; falha < 5; falha += 1) {
+      mockNext.mockClear();
+      await usuarioControler.login(
+        mockRequest as Request,
+        mockResponse as Response,
+        mockNext as NextFunction,
+      );
+      expect(mockNext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 401,
+          message: "Login ou senha incorretos",
+        }),
+      );
+    }
+
+    mockNext.mockClear();
+    await usuarioControler.login(
+      mockRequest as Request,
+      mockResponse as Response,
+      mockNext as NextFunction,
+    );
+
+    expect(usuarioService.login).toHaveBeenCalledTimes(5);
+    expect(mockNext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 429,
+        code: "TOO_MANY_REQUESTS",
+        message: MENSAGEM_LIMITE,
+      }),
+    );
+  });
+
+  it("should clear login failures after a successful sign in", async () => {
+    mockRequest.body = mockLoginPayload;
+    (usuarioService.login as jest.Mock)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ token: "jwt-token-valido" })
+      .mockResolvedValue(null);
+
+    await usuarioControler.login(mockRequest as Request, mockResponse as Response, mockNext as NextFunction);
+    await usuarioControler.login(mockRequest as Request, mockResponse as Response, mockNext as NextFunction);
+
+    for (let falha = 0; falha < 5; falha += 1) {
+      mockNext.mockClear();
+      await usuarioControler.login(mockRequest as Request, mockResponse as Response, mockNext as NextFunction);
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 401 }));
+    }
+  });
+
+  it("should not count an unverified email as a failed password", async () => {
+    mockRequest.body = mockLoginPayload;
+    (usuarioService.login as jest.Mock).mockRejectedValue(Object.assign(new Error("Confirme seu email antes de acessar sua conta."), { statusCode: 403 }));
+
+    for (let tentativa = 0; tentativa < 6; tentativa += 1) {
+      mockNext.mockClear();
+      await usuarioControler.login(mockRequest as Request, mockResponse as Response, mockNext as NextFunction);
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    }
   });
 
   it("should call next when login service throws", async () => {
@@ -307,6 +375,37 @@ describe("UsuarioController", () => {
         message: "Se o email informado existir, enviaremos um link para redefinicao de senha.",
       },
     });
+  });
+
+  it("should block the fourth password reset request without calling the service", async () => {
+    mockRequest.body = { email: "joao@example.com" };
+    (usuarioService.solicitarRecuperacaoSenha as jest.Mock).mockResolvedValue({
+      message: "Se o email informado existir, enviaremos um link para redefinicao de senha.",
+    });
+
+    for (let pedido = 0; pedido < 3; pedido += 1) {
+      await usuarioControler.solicitarRecuperacaoSenha(
+        mockRequest as Request,
+        mockResponse as Response,
+        mockNext as NextFunction,
+      );
+    }
+
+    mockNext.mockClear();
+    await usuarioControler.solicitarRecuperacaoSenha(
+      mockRequest as Request,
+      mockResponse as Response,
+      mockNext as NextFunction,
+    );
+
+    expect(usuarioService.solicitarRecuperacaoSenha).toHaveBeenCalledTimes(3);
+    expect(mockNext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 429,
+        message: MENSAGEM_LIMITE,
+      }),
+    );
+    expect(mockNext.mock.calls[0][0].message).not.toMatch(/exist/i);
   });
 
   it("should redirect to the frontend when password reset token is valid", async () => {

@@ -91,4 +91,28 @@ describe("iaRouter", () => {
     expect(historico).toHaveBeenCalledTimes(1);
     expect(removerHistorico).toHaveBeenCalledTimes(1);
   });
+
+  it("should stop the twenty-first consultation before the controller runs", async () => {
+    const { app, consultar } = await createTestApp();
+
+    for (let consulta = 0; consulta < 20; consulta += 1) {
+      const response = await request(app)
+        .post("/api/v1/ia/consultas")
+        .send({ pergunta: "Qual foi meu maior gasto?" });
+      expect(response.status).toBe(200);
+    }
+
+    const blocked = await request(app)
+      .post("/api/v1/ia/consultas")
+      .send({ pergunta: "Qual foi meu maior gasto?" });
+
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error).toEqual(
+      expect.objectContaining({
+        code: "TOO_MANY_REQUESTS",
+        message: "Muitas tentativas. Tente novamente mais tarde.",
+      }),
+    );
+    expect(consultar).toHaveBeenCalledTimes(20);
+  });
 });

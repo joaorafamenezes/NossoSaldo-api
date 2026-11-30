@@ -11,6 +11,16 @@ import iSolicitarResetSenha from "../../@types/usuario/iSolicitarResetSenha";
 import iValidarEmail from "../../@types/usuario/iValidarEmail";
 import authorization from "../../secure/authorization";
 import { sendSuccess } from "../../http/response";
+import {
+  JANELA_LOGIN_MS,
+  JANELA_RECUPERACAO_MS,
+  LIMITE_LOGIN,
+  LIMITE_RECUPERACAO,
+  MENSAGEM_LIMITE,
+  chaveDeLogin,
+  chaveDeRecuperacao,
+  tentativas,
+} from "../../secure/tentativas";
 
 class UsuarioController {
   async criarUsuario(req: Request, res: Response, next: NextFunction) {
@@ -26,9 +36,16 @@ class UsuarioController {
   async login(req: Request, res: Response, next: NextFunction) {
     try {
       const data: iLogin = req.body;
+      const chave = chaveDeLogin(data.email ?? "", req.ip ?? "");
+
+      if (tentativas.bloqueado(chave, LIMITE_LOGIN, JANELA_LOGIN_MS)) {
+        return next(createHttpError(429, MENSAGEM_LIMITE, { code: "TOO_MANY_REQUESTS" }));
+      }
+
       const usuarioLogado = await usuarioService.login(data);
 
       if (usuarioLogado) {
+        tentativas.zerar(chave);
         req.log?.info(
           {
             requestId: req.id,
@@ -45,6 +62,7 @@ class UsuarioController {
         });
       }
 
+      tentativas.registrar(chave, JANELA_LOGIN_MS);
       return next(createHttpError(401, "Login ou senha incorretos"));
     } catch (error) {
       return next(error);
@@ -112,6 +130,13 @@ class UsuarioController {
   async solicitarRecuperacaoSenha(req: Request, res: Response, next: NextFunction) {
     try {
       const data: iSolicitarResetSenha = req.body;
+      const chave = chaveDeRecuperacao(data.email ?? "");
+
+      if (tentativas.bloqueado(chave, LIMITE_RECUPERACAO, JANELA_RECUPERACAO_MS)) {
+        return next(createHttpError(429, MENSAGEM_LIMITE, { code: "TOO_MANY_REQUESTS" }));
+      }
+
+      tentativas.registrar(chave, JANELA_RECUPERACAO_MS);
       const resultado = await usuarioService.solicitarRecuperacaoSenha(data);
       return sendSuccess(res, StatusCodes.ACCEPTED, resultado);
     } catch (error) {

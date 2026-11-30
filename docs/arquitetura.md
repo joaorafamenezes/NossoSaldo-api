@@ -77,6 +77,8 @@ sequenceDiagram
   F->>A: Requisicoes autenticadas com x-access-token
 ```
 
+Cinco falhas de senha do mesmo e-mail e da mesma origem, em quinze minutos, recebem 429 sem dizer se a conta existe. A recuperação de senha aceita três pedidos por hora e a consulta do Copiloto aceita vinte por hora. O e-mail de verificação e de recuperação não anexa arquivo.
+
 ## Fluxo de Gastos Compartilhados
 
 ```mermaid
