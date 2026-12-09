@@ -28,4 +28,11 @@ export type MovimentoProjecaoPersistido = {
   responsavelId: string;
   recorrenciaId?: string | null;
   recorrenciaPaiId?: string | null;
+  serieLegada?: {
+    id: string;
+    inicioAno: number;
+    inicioMes: number;
+    fimAno: number | null;
+    fimMes: number | null;
+  };
 };

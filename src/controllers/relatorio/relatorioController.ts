@@ -103,6 +103,7 @@ class RelatorioController {
             const anoInformado = typeof req.query.ano === "string" ? req.query.ano.trim() : undefined;
             const categoriaId = typeof req.query.categoriaId === "string" ? req.query.categoriaId.trim() : undefined;
             const responsavelId = typeof req.query.responsavelId === "string" ? req.query.responsavelId.trim() : undefined;
+            const visaoInformada = typeof req.query.visao === "string" ? req.query.visao.trim() : undefined;
 
             if (anoInformado && !/^\d{4}$/.test(anoInformado)) {
                 return res.status(StatusCodes.BAD_REQUEST).json({
@@ -113,10 +114,20 @@ class RelatorioController {
                 });
             }
 
+            if (visaoInformada && visaoInformada !== "projetada" && visaoInformada !== "realizada") {
+                return res.status(StatusCodes.BAD_REQUEST).json({
+                    error: {
+                        code: "BAD_REQUEST",
+                        message: "O parametro 'visao' e invalido.",
+                    },
+                });
+            }
+
             const relatorio = await relatorioService.gerarProjecaoAnual(payload.id, {
                 ano: anoInformado ? Number(anoInformado) : undefined,
                 categoriaId: categoriaId || undefined,
                 responsavelId: responsavelId || undefined,
+                ...(visaoInformada === "projetada" || visaoInformada === "realizada" ? { visao: visaoInformada } : {}),
             });
 
             return sendSuccess(res, StatusCodes.OK, relatorio);

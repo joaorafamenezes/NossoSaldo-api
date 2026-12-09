@@ -360,8 +360,8 @@ Fluxo funcional:
 Fluxo observado:
 
 - relatorios possuem controllers e services especificos;
-- repositorio de relatorio consolida movimentos pagos;
-- a analise e orientada ao periodo consultado.
+- evolucao, comparativo, top categorias e quem gasta mais consolidam movimentos pagos no periodo;
+- a projecao anual soma por competencia. A visao projetada inclui o ano inteiro: serie recorrente ainda sem lancamento e serie antiga gravada so como lancamento recorrente, do mes de inicio ate o fim da serie. Sem data final, a serie segue ate dezembro do ano pedido. O mes que ja tem lancamento nao e somado de novo. A visao realizada inclui so o mes civil que ja comecou, pago ou pendente. Sem o parametro `visao`, a leitura e a projetada.
 
 ### 6.5 Insights
 

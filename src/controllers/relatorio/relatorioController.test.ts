@@ -131,4 +131,26 @@ describe("RelatorioController", () => {
     expect(relatorioService.gerarProjecaoAnual).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(StatusCodes.BAD_REQUEST);
   });
+
+  it("should forward the realizada view and keep the year filters", async () => {
+    req.query = { ano: "2026", visao: "realizada", responsavelId: "user-2" };
+
+    await relatorioController.gerarProjecaoAnual(req as Request, res as Response, next);
+
+    expect(relatorioService.gerarProjecaoAnual).toHaveBeenCalledWith("user-1", {
+      ano: 2026,
+      categoriaId: undefined,
+      responsavelId: "user-2",
+      visao: "realizada",
+    });
+  });
+
+  it("should reject an unknown annual projection view", async () => {
+    req.query = { ano: "2026", visao: "caixa" };
+
+    await relatorioController.gerarProjecaoAnual(req as Request, res as Response, next);
+
+    expect(relatorioService.gerarProjecaoAnual).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(StatusCodes.BAD_REQUEST);
+  });
 });

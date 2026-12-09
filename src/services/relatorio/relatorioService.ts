@@ -6,7 +6,7 @@ import { MovimentoProjecaoPersistido } from "../../ports/outbound/relatorioRepos
 import createHttpError from "http-errors";
 import { gastoService } from "../gasto/gastoService";
 import { projecaoRecorrenciaService } from "../recorrencia/projecaoRecorrenciaService";
-import { montarProjecaoAnual } from "./projecaoAnual";
+import { montarProjecaoAnual, VisaoProjecaoAnual } from "./projecaoAnual";
 
 type RelatorioComparativoMensalItem = {
     referencia: string;
@@ -82,6 +82,70 @@ function acrescentarOcorrenciasVirtuais(
             responsavelId: ocorrencia.responsavelId,
         });
     }
+}
+
+function indiceMes(ano: number, mes: number): number {
+    return ano * 12 + mes;
+}
+
+function acrescentarSeriesLegadas(movimentos: MovimentoProjecaoPersistido[], ano: number): number {
+    const series = new Map<string, MovimentoProjecaoPersistido[]>();
+
+    for (const movimento of movimentos) {
+        if (!movimento.serieLegada) {
+            continue;
+        }
+
+        const membros = series.get(movimento.serieLegada.id) ?? [];
+        membros.push(movimento);
+        series.set(movimento.serieLegada.id, membros);
+    }
+
+    let acrescentados = 0;
+
+    for (const membros of series.values()) {
+        const modelo = membros.reduce((atual, candidato) => (
+            indiceMes(candidato.ano, candidato.mes) >= indiceMes(atual.ano, atual.mes) ? candidato : atual
+        ));
+        const limites = modelo.serieLegada;
+        if (!limites) {
+            continue;
+        }
+
+        const inicio = membros.reduce((menor, membro) => {
+            const serie = membro.serieLegada;
+            if (!serie) {
+                return menor;
+            }
+            return indiceMes(serie.inicioAno, serie.inicioMes) < indiceMes(menor.inicioAno, menor.inicioMes) ? serie : menor;
+        }, limites);
+        const ocupados = new Set(
+            membros.filter((membro) => membro.ano === ano).map((membro) => membro.mes),
+        );
+        const inicioIndice = indiceMes(inicio.inicioAno, inicio.inicioMes);
+        const fimIndice = limites.fimAno && limites.fimMes ? indiceMes(limites.fimAno, limites.fimMes) : null;
+
+        for (let mes = 1; mes <= 12; mes += 1) {
+            const indice = indiceMes(ano, mes);
+            if (indice < inicioIndice || (fimIndice !== null && indice > fimIndice) || ocupados.has(mes)) {
+                continue;
+            }
+
+            movimentos.push({
+                tipo: modelo.tipo,
+                valor: modelo.valor,
+                ano,
+                mes,
+                categoriaId: modelo.categoriaId,
+                categoriaNome: modelo.categoriaNome,
+                responsavelId: modelo.responsavelId,
+                recorrenciaPaiId: limites.id,
+            });
+            acrescentados += 1;
+        }
+    }
+
+    return acrescentados;
 }
 
 class RelatorioService{
@@ -205,9 +269,10 @@ class RelatorioService{
 
     async gerarProjecaoAnual(
         usuarioId: string,
-        filtros: { ano?: number; categoriaId?: string; responsavelId?: string } = {},
+        filtros: { ano?: number; categoriaId?: string; responsavelId?: string; visao?: VisaoProjecaoAnual } = {},
     ) {
-        const anoVigente = new Date().getUTCFullYear();
+        const agora = new Date();
+        const anoVigente = agora.getUTCFullYear();
         const ano = filtros.ano ?? anoVigente;
 
         if (!Number.isInteger(ano) || ano < 1900 || ano > 9999) {
@@ -256,6 +321,7 @@ class RelatorioService{
             usuarioId,
             Boolean(contaConjuntaAtiva),
         );
+        acrescentarSeriesLegadas(movimentos, ano);
 
         return montarProjecaoAnual({
             movimentos,
@@ -263,6 +329,8 @@ class RelatorioService{
             anoVigente,
             categoriaId: filtros.categoriaId,
             responsavelId,
+            visao: filtros.visao ?? "projetada",
+            referencia: { ano: anoVigente, mes: agora.getUTCMonth() + 1 },
             contaConjunta: contaConjuntaAtiva
                 ? {
                     membros: [

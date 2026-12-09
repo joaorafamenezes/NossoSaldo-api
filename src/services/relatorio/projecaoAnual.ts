@@ -23,6 +23,13 @@ export type MembroContaRelatorio = {
   nome: string;
 };
 
+export type VisaoProjecaoAnual = "projetada" | "realizada";
+
+export type ReferenciaProjecaoAnual = {
+  ano: number;
+  mes: number;
+};
+
 export type ProjecaoAnual = {
   ano: number;
   receitas: LinhaCategoriaProjecao[];
@@ -61,6 +68,10 @@ function fecharBalde(balde: Balde): SerieMensal {
   };
 }
 
+function mesJaComecou(ano: number, mes: number, referencia: ReferenciaProjecaoAnual): boolean {
+  return ano < referencia.ano || (ano === referencia.ano && mes <= referencia.mes);
+}
+
 function anosDisponiveisDe(movimentos: MovimentoProjecaoAnual[], anoVigente: number): number[] {
   if (movimentos.length === 0) {
     return [anoVigente];
@@ -85,12 +96,20 @@ export function montarProjecaoAnual(params: {
   categoriaId?: string | null;
   responsavelId?: string | null;
   contaConjunta: { membros: MembroContaRelatorio[] } | null;
+  visao?: VisaoProjecaoAnual;
+  referencia?: ReferenciaProjecaoAnual;
 }): ProjecaoAnual {
   const doAno = params.movimentos.filter((movimento) => movimento.ano === params.ano && movimento.mes >= 1 && movimento.mes <= 12);
-  const semMovimentacaoNoAno = doAno.length === 0;
+  const visao = params.visao ?? "projetada";
+  const referencia = params.referencia;
+  const considerados =
+    visao === "realizada" && referencia
+      ? doAno.filter((movimento) => mesJaComecou(movimento.ano, movimento.mes, referencia))
+      : doAno;
+  const semMovimentacaoNoAno = considerados.length === 0;
   const doResponsavel = params.responsavelId
-    ? doAno.filter((movimento) => movimento.responsavelId === params.responsavelId)
-    : doAno;
+    ? considerados.filter((movimento) => movimento.responsavelId === params.responsavelId)
+    : considerados;
 
   const categorias = new Map<string, string>();
   for (const movimento of doResponsavel) {
