@@ -1013,10 +1013,17 @@ export const openApiSpec = {
           { in: "query", name: "ano", required: false, schema: { type: "integer", example: 2026 }, description: "Ano civil. Ausente usa o ano vigente em UTC." },
           { in: "query", name: "categoriaId", required: false, schema: { type: "string", format: "uuid" } },
           { in: "query", name: "responsavelId", required: false, schema: { type: "string", format: "uuid" } },
+          {
+            in: "query",
+            name: "visao",
+            required: false,
+            schema: { type: "string", enum: ["projetada", "realizada"], default: "projetada" },
+            description: "Projetada soma todos os meses do ano, inclusive serie recorrente ainda sem lancamento e serie antiga gravada so como lancamento recorrente. Realizada soma so o mes civil que ja comecou, em UTC, pago ou pendente. Ausente equivale a projetada.",
+          },
         ],
         responses: {
           "200": { description: "Projecao anual gerada com sucesso" },
-          "400": { description: "Ano, categoria ou responsavel invalido", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+          "400": { description: "Ano, categoria, responsavel ou visao invalido", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           "401": { description: "Nao autorizado", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
         },
       },

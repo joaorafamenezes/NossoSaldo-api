@@ -129,4 +129,187 @@ describe("montarProjecaoAnual", () => {
     expect(relatorio.despesas).toEqual([]);
     expect(relatorio.saldo.meses[7]).toBe(100);
   });
+
+  it("mantem a grade atual quando a visao projetada e informada", () => {
+    const movimentos = aluguelDoAno(2026);
+    const semVisao = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      movimentos,
+    });
+    const projetada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      movimentos,
+      visao: "projetada",
+      referencia: { ano: 2026, mes: 6 },
+    });
+
+    expect(projetada.totalDespesas).toEqual(semVisao.totalDespesas);
+    expect(projetada.totalDespesas.total).toBe(18000);
+  });
+
+  it("na realizada de junho soma so ate o mes corrente, inclusive o pendente de junho", () => {
+    const relatorio = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 6 },
+      movimentos: aluguelDoAno(2026),
+    });
+
+    expect(relatorio.totalDespesas.meses.slice(0, 6)).toEqual([1500, 1500, 1500, 1500, 1500, 1500]);
+    expect(relatorio.totalDespesas.meses.slice(6)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(relatorio.totalDespesas.total).toBe(9000);
+    expect(relatorio.despesas[0].meses[5]).toBe(1500);
+    expect(relatorio.despesas[0].meses[7]).toBe(0);
+  });
+
+  it("deixa agosto de fora da realizada de junho mesmo quando o valor ja foi pago", () => {
+    const realizada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 6 },
+      movimentos: [movimento({ tipo: "despesa", valor: 1500, ano: 2026, mes: 8, categoriaId: "cat-moradia", categoriaNome: "Moradia" })],
+    });
+    const projetada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "projetada",
+      referencia: { ano: 2026, mes: 6 },
+      movimentos: [movimento({ tipo: "despesa", valor: 1500, ano: 2026, mes: 8, categoriaId: "cat-moradia", categoriaNome: "Moradia" })],
+    });
+
+    expect(realizada.totalDespesas.meses[7]).toBe(0);
+    expect(realizada.totalDespesas.total).toBe(0);
+    expect(realizada.despesas).toEqual([]);
+    expect(realizada.semMovimentacaoNoAno).toBe(true);
+    expect(projetada.totalDespesas.meses[7]).toBe(1500);
+  });
+
+  it("em janeiro deixa marco de fora da realizada e dentro da projetada", () => {
+    const movimentos = [movimento({ tipo: "despesa", valor: 1500, ano: 2026, mes: 3, categoriaId: "cat-moradia", categoriaNome: "Moradia" })];
+    const realizada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 1 },
+      movimentos,
+    });
+    const projetada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "projetada",
+      movimentos,
+    });
+
+    expect(realizada.totalDespesas.meses[2]).toBe(0);
+    expect(realizada.semMovimentacaoNoAno).toBe(true);
+    expect(projetada.totalDespesas.meses[2]).toBe(1500);
+  });
+
+  it("aplica o mesmo corte de mes a uma receita futura", () => {
+    const movimentos = [movimento({ tipo: "receita", valor: 4000, ano: 2026, mes: 9, categoriaId: "cat-salario", categoriaNome: "Salario" })];
+    const realizada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 6 },
+      movimentos,
+    });
+    const projetada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      movimentos,
+    });
+
+    expect(realizada.totalReceitas.total).toBe(0);
+    expect(realizada.receitas).toEqual([]);
+    expect(projetada.totalReceitas.meses[8]).toBe(4000);
+  });
+
+  it("zera a realizada de um ano futuro e preserva os anos disponiveis", () => {
+    const relatorio = montarProjecaoAnual({
+      ano: 2027,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 6 },
+      movimentos: [
+        movimento({ tipo: "despesa", valor: 10, ano: 2024, mes: 1 }),
+        movimento({ tipo: "despesa", valor: 1500, ano: 2027, mes: 3, categoriaId: "cat-moradia", categoriaNome: "Moradia" }),
+      ],
+    });
+
+    expect(relatorio.anosDisponiveis).toEqual([2024, 2025, 2026, 2027]);
+    expect(relatorio.semMovimentacaoNoAno).toBe(true);
+    expect(relatorio.totalDespesas.total).toBe(0);
+    expect(relatorio.categoriasDisponiveis).toEqual([]);
+  });
+
+  it("em dezembro a realizada do ano vigente coincide com a projetada", () => {
+    const movimentos = aluguelDoAno(2026);
+    const realizada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 12 },
+      movimentos,
+    });
+    const projetada = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "projetada",
+      referencia: { ano: 2026, mes: 12 },
+      movimentos,
+    });
+
+    expect(realizada.totalDespesas).toEqual(projetada.totalDespesas);
+    expect(realizada.totalDespesas.total).toBe(18000);
+  });
+
+  it("tira da realizada a categoria que so existe em mes futuro", () => {
+    const relatorio = montarProjecaoAnual({
+      ano: 2026,
+      anoVigente: 2026,
+      contaConjunta: null,
+      visao: "realizada",
+      referencia: { ano: 2026, mes: 6 },
+      categoriaId: "cat-lazer",
+      movimentos: [
+        movimento({ tipo: "despesa", valor: 80, ano: 2026, mes: 3, categoriaId: "cat-moradia", categoriaNome: "Moradia" }),
+        movimento({ tipo: "despesa", valor: 40, ano: 2026, mes: 8, categoriaId: "cat-lazer", categoriaNome: "Lazer" }),
+      ],
+    });
+
+    expect(relatorio.categoriasDisponiveis).toEqual([{ id: "cat-moradia", nome: "Moradia" }]);
+    expect(relatorio.semMovimentacaoNoAno).toBe(false);
+    expect(relatorio.semMovimentacaoNosFiltros).toBe(true);
+    expect(relatorio.despesas).toEqual([]);
+  });
 });
+
+function aluguelDoAno(ano: number): MovimentoProjecaoAnual[] {
+  return Array.from({ length: 12 }, (_, indice) =>
+    movimento({
+      tipo: "despesa",
+      valor: 1500,
+      ano,
+      mes: indice + 1,
+      categoriaId: "cat-moradia",
+      categoriaNome: "Moradia",
+    }),
+  );
+}

@@ -91,6 +91,31 @@ describe("RelatorioService", () => {
     );
   });
 
+  it("projeta os meses futuros de uma serie recorrente antiga sem registro de recorrencia", async () => {
+    (contaConjuntaRepository.listarContasConjuntasPorUsuarioId as jest.Mock).mockResolvedValue([]);
+    (relatorioRepository.listarMovimentosProjecaoAnual as jest.Mock).mockResolvedValue([
+      {
+        tipo: "despesa",
+        valor: 1200.99,
+        ano: 2026,
+        mes: 9,
+        categoriaId: "cat-geral",
+        categoriaNome: "Geral",
+        responsavelId: "user-1",
+        recorrenciaId: null,
+        recorrenciaPaiId: "serie-1",
+        serieLegada: { id: "serie-1", inicioAno: 2026, inicioMes: 9, fimAno: null, fimMes: null },
+      },
+    ]);
+
+    const relatorio = await relatorioService.gerarProjecaoAnual("user-1", { ano: 2026, visao: "projetada" });
+
+    expect(gastoService.gerarGastosRecorrentesPorPeriodo).not.toHaveBeenCalled();
+    expect(relatorio.despesas[0].meses.slice(0, 8)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(relatorio.despesas[0].meses.slice(8)).toEqual([1200.99, 1200.99, 1200.99, 1200.99]);
+    expect(relatorio.totalDespesas.total).toBe(4803.96);
+  });
+
   it("builds the annual projection without materializing future recurring expenses", async () => {
     (contaConjuntaRepository.listarContasConjuntasPorUsuarioId as jest.Mock).mockResolvedValue([]);
     (relatorioRepository.listarMovimentosProjecaoAnual as jest.Mock).mockResolvedValue([

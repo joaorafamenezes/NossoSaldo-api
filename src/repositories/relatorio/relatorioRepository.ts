@@ -242,6 +242,7 @@ export class PrismaRelatorioRepository implements RelatorioRepositoryPort {
           origemLancamento: { not: "parcelado" },
         },
         select: {
+          id: true,
           tipo: true,
           valor: true,
           competencia: true,
@@ -249,6 +250,9 @@ export class PrismaRelatorioRepository implements RelatorioRepositoryPort {
           responsavelId: true,
           categoriaId: true,
           categoria: { select: { descricao: true } },
+          origemLancamento: true,
+          dataInicioRecorrencia: true,
+          dataFimRecorrencia: true,
           recorrenciaId: true,
           recorrenciaPaiId: true,
         },
@@ -285,7 +289,7 @@ export class PrismaRelatorioRepository implements RelatorioRepositoryPort {
         continue;
       }
 
-      movimentos.push({
+      const movimento: MovimentoProjecaoPersistido = {
         tipo: gasto.tipo,
         valor: Number(gasto.valor),
         ano: referencia.ano,
@@ -295,7 +299,21 @@ export class PrismaRelatorioRepository implements RelatorioRepositoryPort {
         responsavelId: gasto.responsavelId,
         recorrenciaId: gasto.recorrenciaId ?? null,
         recorrenciaPaiId: gasto.recorrenciaPaiId ?? null,
-      });
+      };
+
+      if (gasto.origemLancamento === "recorrente" && !gasto.recorrenciaId) {
+        const inicio = referenciaUtc(gasto.dataInicioRecorrencia) ?? referencia;
+        const fim = referenciaUtc(gasto.dataFimRecorrencia);
+        movimento.serieLegada = {
+          id: gasto.recorrenciaPaiId || gasto.id,
+          inicioAno: inicio.ano,
+          inicioMes: inicio.mes,
+          fimAno: fim?.ano ?? null,
+          fimMes: fim?.mes ?? null,
+        };
+      }
+
+      movimentos.push(movimento);
     }
 
     for (const parcela of parcelas) {
