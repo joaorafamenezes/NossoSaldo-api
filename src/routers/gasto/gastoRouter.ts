@@ -17,6 +17,10 @@ gastoRouter.get("/gastos", validarToken, (req: Request, res: Response, next: Nex
     gastoController.listarGastosPorUsuarioLogado(req, res, next).catch(next);
 });
 
+gastoRouter.get("/gastos/:id/exclusao-contexto", validarToken, (req: Request, res: Response, next: NextFunction) => {
+    gastoController.obterContextoExclusao(req, res, next).catch(next);
+});
+
 gastoRouter.get("/gastos/:id", validarToken, (req: Request, res: Response, next: NextFunction) => {
     gastoController.detalharGasto(req, res, next).catch(next);
 });

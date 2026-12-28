@@ -124,12 +124,43 @@ class GastoController {
         }
     }
 
+    async obterContextoExclusao(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+            const payload = res.locals.payload as Token;
+            const targetCompetencia = typeof req.query?.targetCompetencia === "string"
+                ? req.query.targetCompetencia
+                : undefined;
+
+            const contexto = await gastoService.obterContextoExclusao(id, payload.id, targetCompetencia);
+            return sendSuccess(res, StatusCodes.OK, contexto);
+        } catch (error) {
+            return next(error);
+        }
+    }
+
     async deletarGasto(req: Request, res: Response, next: NextFunction) {
         try {
             const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
             const payload = res.locals.payload as Token;
+            const body = (req.body && typeof req.body === "object") ? req.body : {};
+            const escopoExclusao = body.escopoExclusao ?? (typeof req.query?.escopoExclusao === "string" ? req.query.escopoExclusao : undefined);
+            const targetCompetencia = body.targetCompetencia ?? (typeof req.query?.targetCompetencia === "string" ? req.query.targetCompetencia : undefined);
+            const acaoMesesFuturosPagos = body.acaoMesesFuturosPagos ?? (typeof req.query?.acaoMesesFuturosPagos === "string" ? req.query.acaoMesesFuturosPagos : undefined);
+            const mesesFuturosPagosConfirmados = Array.isArray(body.mesesFuturosPagosConfirmados)
+                ? body.mesesFuturosPagosConfirmados
+                : undefined;
 
-            const resultado = await gastoService.deletarGasto(id, payload.id);
+            const temOpcoes = escopoExclusao !== undefined || targetCompetencia !== undefined || acaoMesesFuturosPagos !== undefined;
+            const resultado = temOpcoes
+                ? await gastoService.deletarGasto(id, payload.id, {
+                    escopoExclusao,
+                    targetCompetencia,
+                    acaoMesesFuturosPagos,
+                    mesesFuturosPagosConfirmados,
+                })
+                : await gastoService.deletarGasto(id, payload.id);
+
             return sendSuccess(res, StatusCodes.OK, resultado);
         } catch (error) {
             return next(error);

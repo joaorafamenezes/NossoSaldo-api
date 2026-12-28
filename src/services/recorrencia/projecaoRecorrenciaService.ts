@@ -73,12 +73,30 @@ export class ProjecaoRecorrenciaService {
   gerarProjecoesJIT(
     gastosFisicos: any[],
     recorrenciasAtivas: any[],
-    options: ProjecaoOptions
+    options: ProjecaoOptions,
+    competenciasExcluidas?: Map<string, Set<string>> | Record<string, string[]>
   ): any[] {
     const { de, ate } = options;
 
-    // Mapeia chaves de ocorrencias fisicas existentes: (recorrenciaId/recorrenciaPaiId) + "_" + YYYY-MM
+    // Mapeia chaves de ocorrencias fisicas existentes e excluidas: (recorrenciaId/recorrenciaPaiId) + "_" + YYYY-MM
     const fisicosExistentes = new Set<string>();
+    const excluidasPorRecorrencia = new Map<string, Set<string>>();
+
+    if (competenciasExcluidas instanceof Map) {
+      for (const [recId, mesesSet] of competenciasExcluidas.entries()) {
+        excluidasPorRecorrencia.set(recId, new Set(mesesSet));
+        for (const mesKey of mesesSet) {
+          fisicosExistentes.add(`${recId}_${mesKey}`);
+        }
+      }
+    } else if (competenciasExcluidas) {
+      for (const [recId, mesesArr] of Object.entries(competenciasExcluidas)) {
+        excluidasPorRecorrencia.set(recId, new Set(mesesArr));
+        for (const mesKey of mesesArr) {
+          fisicosExistentes.add(`${recId}_${mesKey}`);
+        }
+      }
+    }
 
     for (const gasto of gastosFisicos) {
       const keyId = gasto.recorrenciaId || gasto.recorrenciaPaiId;
@@ -154,6 +172,9 @@ export class ProjecaoRecorrenciaService {
           faturaCartaoStatus: null,
           recorrenciaId: recorrencia.id,
           recorrenciaPaiId: recorrencia.id,
+          dataInicioRecorrencia: recorrencia.dataInicio ?? null,
+          dataFimRecorrencia: recorrencia.dataFim ?? null,
+          competenciasExcluidas: Array.from(excluidasPorRecorrencia.get(recorrencia.id) ?? []),
           lancamentosBase: [],
           isVirtual: true,
           createdAt: recorrencia.createdAt,
