@@ -68,6 +68,268 @@ class GastoService {
         return primeira.getTime() >= segunda.getTime();
     }
 
+    private parseVirtualGastoId(id: string): { recorrenciaId: string; anoMes: string; competencia: Date } | null {
+        const match = /^virtual-(.+)-(\d{4})-(\d{2})$/.exec(id);
+        if (!match) {
+            return null;
+        }
+        const recorrenciaId = match[1];
+        const ano = Number(match[2]);
+        const mes = Number(match[3]);
+        if (!recorrenciaId || Number.isNaN(ano) || Number.isNaN(mes) || mes < 1 || mes > 12) {
+            return null;
+        }
+        return {
+            recorrenciaId,
+            anoMes: `${match[2]}-${match[3]}`,
+            competencia: new Date(Date.UTC(ano, mes - 1, 1)),
+        };
+    }
+
+    private async atualizarGastoVirtual(id: string, data: iAtualizarGasto, userId: string) {
+        const parsed = this.parseVirtualGastoId(id);
+        if (!parsed) {
+            throw createHttpError(404, "Gasto nao encontrado.");
+        }
+
+        const recorrencia = await recorrenciaRepository.buscarRecorrenciaPorId(parsed.recorrenciaId);
+        if (!recorrencia) {
+            throw createHttpError(404, "Recorrencia nao encontrada.");
+        }
+
+        if (recorrencia.responsavelId !== userId) {
+            throw createHttpError(403, "Usuario nao autorizado a atualizar este gasto.");
+        }
+
+        const cartaoCreditoId = data.cartaoCreditoId !== undefined
+            ? data.cartaoCreditoId
+            : (recorrencia.cartaoCreditoId ?? null);
+        const cartao = await this.validarCartaoCreditoPermitido(cartaoCreditoId, userId);
+
+        const escopo = data.escopoEdicao ?? "THIS_AND_FUTURE";
+        const targetCompRaw = data.targetCompetencia ?? data.competencia ?? parsed.competencia;
+        const targetComp = this.getInicioMes(new Date(targetCompRaw));
+        const targetKey = this.getMesKey(targetComp);
+
+        const registrosSerie = await gastoRepository.listarGastosDaSerieRecorrente(recorrencia.id);
+        const faturasParaRecalcular = new Set<string>();
+
+        const diaVencimentoAtualizado = data.dataVencimento
+            ? new Date(data.dataVencimento).getUTCDate()
+            : recorrencia.diaVencimento;
+
+        const calcularVencimento = (comp: Date) =>
+            data.dataVencimento
+                ? gastoRepository.calcularDataVencimentoRecorrente(new Date(data.dataVencimento), comp)
+                : projecaoRecorrenciaService.calcularDataVencimentoNoMes(recorrencia.diaVencimento, comp);
+
+        if (escopo === "THIS_ONLY") {
+            const registroExistente = registrosSerie.find(
+                (r: any) => this.getMesKey(this.getCompetenciaBase(r)) === targetKey,
+            );
+            const dataVencimento = calcularVencimento(targetComp);
+            const fatura = cartao
+                ? await faturaCartaoRepository.buscarOuCriarFaturaPorCompetencia(cartao, dataVencimento)
+                : null;
+
+            const statusFinal = data.status !== undefined
+                ? data.status
+                : (registroExistente ? registroExistente.status : "pendente");
+
+            const dataPagamentoFinal = data.dataPagamento !== undefined
+                ? data.dataPagamento
+                : (registroExistente
+                    ? (data.status !== undefined && data.status !== registroExistente.status
+                        ? (data.status === "pago" ? (registroExistente.dataPagamento ?? dataVencimento) : null)
+                        : (registroExistente.dataPagamento ?? null))
+                    : (statusFinal === "pago" ? dataVencimento : null));
+
+            const payloadItem: iAtualizarGasto = {
+                descricao: data.descricao !== undefined ? data.descricao : (registroExistente?.descricao ?? recorrencia.descricao),
+                tipo: data.tipo !== undefined ? data.tipo : (registroExistente?.tipo ?? recorrencia.tipo),
+                status: statusFinal,
+                origemLancamento: "recorrente",
+                numeroParcelas: 1,
+                naoCompartilhar: data.naoCompartilhar !== undefined
+                    ? data.naoCompartilhar
+                    : Boolean(registroExistente?.naoCompartilhar ?? recorrencia.naoCompartilhar),
+                valor: data.valor !== undefined ? Number(data.valor) : Number(registroExistente?.valor ?? recorrencia.valor),
+                competencia: targetComp,
+                dataVencimento,
+                dataPagamento: dataPagamentoFinal,
+                observacao: data.observacao !== undefined ? data.observacao : (registroExistente?.observacao ?? recorrencia.observacao ?? null),
+                categoriaId: data.categoriaId ?? (registroExistente?.categoriaId ?? recorrencia.categoriaId),
+                cartaoCreditoId: cartao?.id ?? null,
+                faturaCartaoId: fatura?.id ?? null,
+            };
+
+            if (registroExistente) {
+                if ((registroExistente as any).faturaCartaoId) {
+                    faturasParaRecalcular.add((registroExistente as any).faturaCartaoId);
+                }
+                if (fatura?.id) {
+                    faturasParaRecalcular.add(fatura.id);
+                }
+                const atualizado = await gastoRepository.atualizarGasto(registroExistente.id, payloadItem);
+                for (const faturaId of faturasParaRecalcular) {
+                    await faturaCartaoRepository.recalcularValorTotal(faturaId);
+                }
+                return atualizado;
+            }
+
+            const novoGasto = await gastoRepository.criarGastoUsuarioLogado({
+                ...payloadItem,
+                responsavelId: recorrencia.responsavelId,
+                recorrenciaId: recorrencia.id,
+            } as any);
+
+            if (fatura?.id) {
+                await faturaCartaoRepository.recalcularValorTotal(fatura.id);
+            }
+
+            return novoGasto;
+        }
+
+        // THIS_AND_FUTURE ou ALL_SERIES
+        const allSeries = escopo === "ALL_SERIES";
+
+        if (!allSeries) {
+            const inicioRecorrencia = this.getInicioMes(new Date(recorrencia.dataInicio));
+            if (inicioRecorrencia.getTime() < targetComp.getTime()) {
+                const mesAnterior = new Date(Date.UTC(targetComp.getUTCFullYear(), targetComp.getUTCMonth() - 1, 1));
+                const mesesAnteriores = this.getMesesNoPeriodo(inicioRecorrencia, mesAnterior);
+                const chavesExistentes = new Set(
+                    registrosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+                );
+
+                for (const mes of mesesAnteriores) {
+                    const chave = this.getMesKey(mes);
+                    if (chavesExistentes.has(chave)) {
+                        continue;
+                    }
+                    const vencAnterior = projecaoRecorrenciaService.calcularDataVencimentoNoMes(
+                        recorrencia.diaVencimento,
+                        mes,
+                    );
+                    await gastoRepository.criarGastoUsuarioLogado({
+                        descricao: recorrencia.descricao,
+                        tipo: recorrencia.tipo,
+                        status: "pendente",
+                        origemLancamento: "recorrente",
+                        numeroParcelas: 1,
+                        naoCompartilhar: Boolean(recorrencia.naoCompartilhar),
+                        valor: Number(recorrencia.valor),
+                        competencia: mes,
+                        dataVencimento: vencAnterior,
+                        dataPagamento: null,
+                        observacao: recorrencia.observacao ?? undefined,
+                        categoriaId: recorrencia.categoriaId,
+                        responsavelId: recorrencia.responsavelId,
+                        cartaoCreditoId: recorrencia.cartaoCreditoId ?? null,
+                        recorrenciaId: recorrencia.id,
+                    } as any);
+                }
+            }
+        }
+
+        const updateRecorrenciaPayload: any = {
+            descricao: data.descricao !== undefined ? data.descricao : recorrencia.descricao,
+            tipo: data.tipo !== undefined ? data.tipo : recorrencia.tipo,
+            valor: data.valor !== undefined ? Number(data.valor) : Number(recorrencia.valor),
+            diaVencimento: diaVencimentoAtualizado,
+            naoCompartilhar: data.naoCompartilhar !== undefined ? data.naoCompartilhar : Boolean(recorrencia.naoCompartilhar),
+            observacao: data.observacao !== undefined ? data.observacao : recorrencia.observacao,
+            categoriaId: data.categoriaId ?? recorrencia.categoriaId,
+            cartaoCreditoId: cartao?.id ?? null,
+        };
+        if (data.dataFimRecorrencia !== undefined) {
+            updateRecorrenciaPayload.dataFim = data.dataFimRecorrencia ? new Date(data.dataFimRecorrencia) : null;
+        }
+
+        const recorrenciaAtualizada = await recorrenciaRepository.atualizarRecorrencia(
+            recorrencia.id,
+            updateRecorrenciaPayload,
+        );
+
+        let resultadoMesAlvo: any = null;
+
+        for (const registro of registrosSerie) {
+            const compReg = this.getCompetenciaBase(registro);
+            const chaveReg = this.getMesKey(compReg);
+            if (!allSeries && compReg.getTime() < targetComp.getTime()) {
+                continue;
+            }
+
+            const dataVencReg = calcularVencimento(compReg);
+            const faturaReg = cartao
+                ? await faturaCartaoRepository.buscarOuCriarFaturaPorCompetencia(cartao, dataVencReg)
+                : null;
+
+            if ((registro as any).faturaCartaoId) {
+                faturasParaRecalcular.add((registro as any).faturaCartaoId);
+            }
+            if (faturaReg?.id) {
+                faturasParaRecalcular.add(faturaReg.id);
+            }
+
+            const isMesAlvo = chaveReg === targetKey;
+            const updateRegPayload: iAtualizarGasto = {
+                descricao: updateRecorrenciaPayload.descricao,
+                tipo: updateRecorrenciaPayload.tipo,
+                naoCompartilhar: updateRecorrenciaPayload.naoCompartilhar,
+                valor: updateRecorrenciaPayload.valor,
+                observacao: updateRecorrenciaPayload.observacao,
+                categoriaId: updateRecorrenciaPayload.categoriaId,
+                cartaoCreditoId: cartao?.id ?? null,
+                faturaCartaoId: faturaReg?.id ?? null,
+                dataVencimento: dataVencReg,
+                ...(isMesAlvo && data.status !== undefined ? { status: data.status } : {}),
+                ...(isMesAlvo && data.dataPagamento !== undefined ? { dataPagamento: data.dataPagamento } : {}),
+            };
+
+            const atualizado = await gastoRepository.atualizarGasto(registro.id, updateRegPayload);
+            if (isMesAlvo) {
+                resultadoMesAlvo = atualizado;
+            }
+        }
+
+        if (!resultadoMesAlvo && !allSeries && (data.status !== undefined || data.dataPagamento !== undefined)) {
+            const dataVencAlvo = calcularVencimento(targetComp);
+            const faturaAlvo = cartao
+                ? await faturaCartaoRepository.buscarOuCriarFaturaPorCompetencia(cartao, dataVencAlvo)
+                : null;
+            if (faturaAlvo?.id) {
+                faturasParaRecalcular.add(faturaAlvo.id);
+            }
+            resultadoMesAlvo = await gastoRepository.criarGastoUsuarioLogado({
+                descricao: updateRecorrenciaPayload.descricao,
+                tipo: updateRecorrenciaPayload.tipo,
+                status: data.status ?? "pendente",
+                origemLancamento: "recorrente",
+                numeroParcelas: 1,
+                naoCompartilhar: updateRecorrenciaPayload.naoCompartilhar,
+                valor: updateRecorrenciaPayload.valor,
+                competencia: targetComp,
+                dataVencimento: dataVencAlvo,
+                dataPagamento: data.dataPagamento !== undefined
+                    ? data.dataPagamento
+                    : (data.status === "pago" ? dataVencAlvo : null),
+                observacao: updateRecorrenciaPayload.observacao ?? undefined,
+                categoriaId: updateRecorrenciaPayload.categoriaId,
+                responsavelId: recorrencia.responsavelId,
+                cartaoCreditoId: cartao?.id ?? null,
+                faturaCartaoId: faturaAlvo?.id ?? null,
+                recorrenciaId: recorrencia.id,
+            } as any);
+        }
+
+        for (const faturaId of faturasParaRecalcular) {
+            await faturaCartaoRepository.recalcularValorTotal(faturaId);
+        }
+
+        return resultadoMesAlvo ?? recorrenciaAtualizada;
+    }
+
     private async sincronizarSerieRecorrente(
         gastoBase: any,
         alteracoes: iAtualizarGasto,
@@ -79,6 +341,7 @@ class GastoService {
         const competenciaInicial = alteracoes.targetCompetencia
             ? this.getInicioMes(new Date(alteracoes.targetCompetencia))
             : this.getCompetenciaBase(gastoBase);
+        const chaveCompInicial = this.getMesKey(competenciaInicial);
         const dataInicioRecorrencia = allSeries
             ? (gastoRaiz.dataInicioRecorrencia ?? gastoBase.dataInicioRecorrencia ?? gastoBase.dataVencimento)
             : (alteracoes.targetCompetencia ? new Date(alteracoes.targetCompetencia) : (gastoRaiz.dataInicioRecorrencia ?? gastoBase.dataInicioRecorrencia ?? gastoBase.dataVencimento));
@@ -104,12 +367,12 @@ class GastoService {
         const registrosSerie = await gastoRepository.listarGastosDaSerieRecorrente(recorrenciaPaiId);
         const faturasParaRecalcular = new Set<string>();
 
-        // Se a edicao com THIS_AND_FUTURE comeca apos a raiz, preserva o historico da raiz como registro independente
+        // Se a edicao com THIS_AND_FUTURE comeca apos a raiz, preserva o historico da raiz e dos meses anteriores sem registro fisico
         const competenciaRaiz = this.getCompetenciaBase(gastoRaiz);
         if (!allSeries && competenciaInicial.getTime() > competenciaRaiz.getTime()) {
             const chaveMesRaiz = this.getMesKey(competenciaRaiz);
             const jaExisteHistoricoRaiz = registrosSerie.some(
-                (r: any) => r.id !== gastoRaiz.id && this.getMesKey(this.getCompetenciaBase(r)) === chaveMesRaiz
+                (r: any) => r.id !== gastoRaiz.id && this.getMesKey(this.getCompetenciaBase(r)) === chaveMesRaiz,
             );
 
             if (!jaExisteHistoricoRaiz) {
@@ -134,6 +397,47 @@ class GastoService {
                     dataFimRecorrencia: gastoRaiz.dataFimRecorrencia ?? null,
                 });
             }
+
+            // Preserva tambem meses intermediarios entre a raiz e o mes alvo que ainda nao possuem registro fisico
+            const mesSeguinteARaiz = new Date(Date.UTC(competenciaRaiz.getUTCFullYear(), competenciaRaiz.getUTCMonth() + 1, 1));
+            const mesAnteriorAoAlvo = new Date(Date.UTC(competenciaInicial.getUTCFullYear(), competenciaInicial.getUTCMonth() - 1, 1));
+            if (mesSeguinteARaiz.getTime() <= mesAnteriorAoAlvo.getTime()) {
+                const chavesExistentes = new Set(
+                    registrosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+                );
+                const mesesIntermediarios = this.getMesesNoPeriodo(mesSeguinteARaiz, mesAnteriorAoAlvo);
+
+                for (const mesIntermediario of mesesIntermediarios) {
+                    const chaveIntermediario = this.getMesKey(mesIntermediario);
+                    if (chavesExistentes.has(chaveIntermediario)) {
+                        continue;
+                    }
+                    const vencIntermediario = gastoRepository.calcularDataVencimentoRecorrente(
+                        new Date(gastoRaiz.dataVencimento ?? dataVencimentoReferencia),
+                        mesIntermediario,
+                    );
+                    await gastoRepository.criarGastoUsuarioLogado({
+                        descricao: gastoRaiz.descricao,
+                        tipo: gastoRaiz.tipo,
+                        status: "pendente",
+                        origemLancamento: "recorrente",
+                        numeroParcelas: 1,
+                        naoCompartilhar: Boolean(gastoRaiz.naoCompartilhar),
+                        valor: Number(gastoRaiz.valor),
+                        competencia: mesIntermediario,
+                        dataVencimento: vencIntermediario,
+                        dataPagamento: undefined,
+                        observacao: gastoRaiz.observacao ?? undefined,
+                        categoriaId: gastoRaiz.categoriaId,
+                        responsavelId: gastoRaiz.responsavelId,
+                        cartaoCreditoId: gastoRaiz.cartaoCreditoId ?? null,
+                        faturaCartaoId: null,
+                        recorrenciaPaiId: gastoRaiz.id,
+                        dataInicioRecorrencia: gastoRaiz.dataInicioRecorrencia ?? null,
+                        dataFimRecorrencia: gastoRaiz.dataFimRecorrencia ?? null,
+                    });
+                }
+            }
         }
 
         const registrosSerieAtualizados = await gastoRepository.listarGastosDaSerieRecorrente(recorrenciaPaiId);
@@ -141,10 +445,11 @@ class GastoService {
             registrosSerieAtualizados.map((registro: any) => [this.getMesKey(this.getCompetenciaBase(registro)), registro]),
         );
 
+        let raizReaproveitadaParaCompInicial = false;
         if (!allSeries && competenciaInicial.getTime() > competenciaRaiz.getTime()) {
-            const chaveCompInicial = this.getMesKey(competenciaInicial);
             if (!registrosPorMes.has(chaveCompInicial)) {
                 registrosPorMes.set(chaveCompInicial, gastoRaiz);
+                raizReaproveitadaParaCompInicial = true;
             }
         }
 
@@ -166,13 +471,13 @@ class GastoService {
             ? this.getMesesNoPeriodo(inicioRange, new Date(dataFimRecorrencia))
             : [
                 ...new Set([
-                    this.getMesKey(competenciaInicial),
-                    ...registrosSerieAtualizados.map((registro: any) => this.getMesKey(this.getCompetenciaBase(registro)))
-                ])
+                    chaveCompInicial,
+                    ...registrosSerieAtualizados.map((registro: any) => this.getMesKey(this.getCompetenciaBase(registro))),
+                ]),
             ]
                 .map((key) => {
                     const [year, month] = key.split("-").map(Number);
-                    return new Date(year, month - 1, 1);
+                    return new Date(Date.UTC(year, month - 1, 1));
                 })
                 .filter((competencia) => allSeries || this.isMesmoOuDepois(competencia, competenciaInicial));
 
@@ -214,14 +519,30 @@ class GastoService {
                     faturasParaRecalcular.add(fatura.id);
                 }
 
-                await gastoRepository.atualizarGasto(registroExistente.id, {
-                    ...payloadBase,
-                    ...(registroExistente.id === gastoBase.id ? {
-                        status: alteracoes.status ?? gastoBase.status,
+                const isMesAlvo = chaveMes === chaveCompInicial;
+                const isRaizReaproveitada = raizReaproveitadaParaCompInicial && registroExistente.id === gastoRaiz.id && isMesAlvo;
+
+                let statusOverrides: Partial<iAtualizarGasto> = {};
+                if (isRaizReaproveitada) {
+                    const statusReaproveitado = alteracoes.status ?? "pendente";
+                    statusOverrides = {
+                        status: statusReaproveitado,
                         dataPagamento: alteracoes.dataPagamento !== undefined
                             ? alteracoes.dataPagamento
-                            : gastoBase.dataPagamento,
-                    } : {}),
+                            : (statusReaproveitado === "pago" ? dataVencimento : null),
+                    };
+                } else if (isMesAlvo) {
+                    if (alteracoes.status !== undefined) {
+                        statusOverrides.status = alteracoes.status;
+                    }
+                    if (alteracoes.dataPagamento !== undefined) {
+                        statusOverrides.dataPagamento = alteracoes.dataPagamento;
+                    }
+                }
+
+                await gastoRepository.atualizarGasto(registroExistente.id, {
+                    ...payloadBase,
+                    ...statusOverrides,
                 });
                 continue;
             }
@@ -614,6 +935,10 @@ class GastoService {
             data.cartaoCreditoId = data.cartaoCreditoId || null;
         }
 
+        if (id.startsWith("virtual-")) {
+            return await this.atualizarGastoVirtual(id, data, userId);
+        }
+
         const gasto = await gastoRepository.buscarGastoPorId(id);
 
         if (!gasto) {
@@ -670,17 +995,29 @@ class GastoService {
                     ? await faturaCartaoRepository.buscarOuCriarFaturaPorCompetencia(cartao, dataVencimento)
                     : null;
 
+                const statusFinal = data.status !== undefined
+                    ? data.status
+                    : (registroExistente ? registroExistente.status : "pendente");
+
+                const dataPagamentoFinal = data.dataPagamento !== undefined
+                    ? data.dataPagamento
+                    : (registroExistente
+                        ? (data.status !== undefined && data.status !== registroExistente.status
+                            ? (data.status === "pago" ? (registroExistente.dataPagamento ?? dataVencimento) : null)
+                            : (registroExistente.dataPagamento ?? null))
+                        : (statusFinal === "pago" ? dataVencimento : null));
+
                 const payloadItem: iAtualizarGasto = {
                     descricao: data.descricao !== undefined ? data.descricao : (registroExistente?.descricao ?? gasto.descricao),
                     tipo: data.tipo !== undefined ? data.tipo : (registroExistente?.tipo ?? gasto.tipo),
-                    status: data.status !== undefined ? data.status : (registroExistente?.status ?? gasto.status),
+                    status: statusFinal,
                     origemLancamento: "recorrente",
                     numeroParcelas: 1,
                     naoCompartilhar: data.naoCompartilhar !== undefined ? data.naoCompartilhar : (registroExistente?.naoCompartilhar ?? gasto.naoCompartilhar),
                     valor: data.valor !== undefined ? Number(data.valor) : Number(registroExistente?.valor ?? gasto.valor),
                     competencia: targetComp,
                     dataVencimento,
-                    dataPagamento: data.dataPagamento !== undefined ? data.dataPagamento : (registroExistente?.dataPagamento ?? (data.status === "pago" ? dataVencimento : null)),
+                    dataPagamento: dataPagamentoFinal,
                     observacao: data.observacao !== undefined ? data.observacao : (registroExistente?.observacao ?? gasto.observacao),
                     categoriaId: data.categoriaId ?? (registroExistente?.categoriaId ?? gasto.categoriaId),
                     cartaoCreditoId: cartao?.id ?? null,
