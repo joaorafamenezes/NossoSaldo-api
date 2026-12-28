@@ -461,4 +461,174 @@ describe("GastoService - Edicao de ocorrencia unica e escopos de recorrencia", (
       gastoService.atualizarGasto(`virtual-${recorrenciaUuid}-2027-03`, { valor: 150, escopoEdicao: "THIS_ONLY" }, userId),
     ).rejects.toMatchObject({ status: 403 });
   });
+  describe("BUG-01: constraint unica (recorrenciaPaiId, competencia) em THIS_AND_FUTURE com e sem dataFimRecorrencia", () => {
+    const createInMemoryUniqueSeriesRepo = (initialRows: any[]) => {
+      const rows = initialRows.map((r) => ({ ...r }));
+      const keyOf = (r: any) => {
+        if (!r.recorrenciaPaiId || !r.competencia) return null;
+        const d = new Date(r.competencia);
+        return `${r.recorrenciaPaiId}::${d.toISOString()}`;
+      };
+
+      (gastoRepository.buscarGastoPorId as jest.Mock).mockImplementation(async (id: string) => {
+        const found = rows.find((r) => r.id === id);
+        return found ? { ...found } : null;
+      });
+      (gastoRepository.listarGastosDaSerieRecorrente as jest.Mock).mockImplementation(async (paiId: string) =>
+        rows
+          .filter((r) => r.recorrenciaPaiId === paiId || r.recorrenciaId === paiId)
+          .sort((a, b) => new Date(a.competencia).getTime() - new Date(b.competencia).getTime())
+          .map((r) => ({ ...r })),
+      );
+      (gastoRepository.criarGastoUsuarioLogado as jest.Mock).mockImplementation(async (payload: any) => {
+        const candidate = { id: `row-${rows.length + 1}`, ...payload };
+        const key = keyOf(candidate);
+        if (key && rows.some((r) => keyOf(r) === key)) {
+          const err: any = new Error("Registro ja existe.");
+          err.status = 409;
+          err.code = "P2002";
+          throw err;
+        }
+        rows.push(candidate);
+        return { ...candidate };
+      });
+      (gastoRepository.atualizarGasto as jest.Mock).mockImplementation(async (id: string, payload: any) => {
+        const idx = rows.findIndex((r) => r.id === id);
+        if (idx === -1) throw new Error("Not found");
+        const updated = { ...rows[idx], ...payload };
+        const key = keyOf(updated);
+        if (key && rows.some((r, i) => i !== idx && keyOf(r) === key)) {
+          const err: any = new Error("Registro ja existe.");
+          err.status = 409;
+          err.code = "P2002";
+          throw err;
+        }
+        rows[idx] = updated;
+        return { ...updated };
+      });
+
+      return rows;
+    };
+
+    const makeSerieComTermino = () => {
+      const meses = [];
+      for (let m = 1; m <= 12; m++) {
+        const mm = String(m).padStart(2, "0");
+        meses.push({
+          id: m === 1 ? raizId : `gasto-2027-${mm}`,
+          descricao: "Conta de Luz",
+          tipo: "despesa",
+          status: m === 1 ? "pago" : "pendente",
+          origemLancamento: "recorrente",
+          numeroParcelas: 1,
+          naoCompartilhar: false,
+          valor: 200,
+          competencia: new Date(`2027-${mm}-01T00:00:00.000Z`),
+          dataVencimento: new Date(`2027-${mm}-10T00:00:00.000Z`),
+          dataPagamento: m === 1 ? new Date("2027-01-12T00:00:00.000Z") : null,
+          observacao: null,
+          categoriaId: catId,
+          responsavelId: userId,
+          cartaoCreditoId: null,
+          faturaCartaoId: null,
+          recorrenciaPaiId: raizId,
+          dataInicioRecorrencia: new Date("2027-01-10T00:00:00.000Z"),
+          dataFimRecorrencia: new Date("2027-12-10T00:00:00.000Z"),
+        });
+      }
+      return meses;
+    };
+
+    it("BDD-06, BDD-09, BDD-10 / CA-07, CA-15: THIS_AND_FUTURE em serie com dataFimRecorrencia (jan-dez/2027) nao viola unique key e atualiza somente marco em diante", async () => {
+      const serie = makeSerieComTermino();
+      // Maio ja pago em 08/05/2027 e Junho alterado individualmente para 170
+      serie[4].status = "pago";
+      serie[4].dataPagamento = new Date("2027-05-08T00:00:00.000Z");
+      serie[5].valor = 170;
+
+      const rows = createInMemoryUniqueSeriesRepo(serie);
+
+      await gastoService.atualizarGasto(
+        "gasto-2027-03",
+        {
+          valor: 150,
+          escopoEdicao: "THIS_AND_FUTURE",
+          targetCompetencia: "2027-03",
+          dataVencimento: new Date("2027-03-10T00:00:00.000Z"),
+        },
+        userId,
+      );
+
+      expect(rows).toHaveLength(12);
+      const byMonth = (mm: string) => rows.find((r) => new Date(r.competencia).toISOString().startsWith(`2027-${mm}`));
+
+      // Jan e Fev permanecem 200 (Jan pago em 12/01)
+      expect(byMonth("01").valor).toBe(200);
+      expect(byMonth("01").status).toBe("pago");
+      expect(byMonth("01").dataPagamento).toEqual(new Date("2027-01-12T00:00:00.000Z"));
+      expect(byMonth("02").valor).toBe(200);
+      expect(byMonth("02").status).toBe("pendente");
+
+      // Mar..Dez passam a 150; Maio continua pago em 08/05; Junho (antes 170) passa a 150
+      for (let m = 3; m <= 12; m++) {
+        const mm = String(m).padStart(2, "0");
+        expect(byMonth(mm).valor).toBe(150);
+      }
+      expect(byMonth("03").status).toBe("pendente");
+      expect(byMonth("05").status).toBe("pago");
+      expect(byMonth("05").dataPagamento).toEqual(new Date("2027-05-08T00:00:00.000Z"));
+    });
+
+    it("BDD-08 / CA-10: THIS_ONLY em marco seguido de THIS_AND_FUTURE em fevereiro na serie com dataFimRecorrencia funciona sem 409", async () => {
+      const rows = createInMemoryUniqueSeriesRepo(makeSerieComTermino());
+
+      await gastoService.atualizarGasto(
+        "gasto-2027-03",
+        { valor: 150, escopoEdicao: "THIS_ONLY", targetCompetencia: "2027-03" },
+        userId,
+      );
+
+      await gastoService.atualizarGasto(
+        "gasto-2027-02",
+        { valor: 180, escopoEdicao: "THIS_AND_FUTURE", targetCompetencia: "2027-02" },
+        userId,
+      );
+
+      const byMonth = (mm: string) => rows.find((r) => new Date(r.competencia).toISOString().startsWith(`2027-${mm}`));
+      expect(byMonth("01").valor).toBe(200);
+      expect(byMonth("01").status).toBe("pago");
+      expect(byMonth("02").valor).toBe(180);
+      expect(byMonth("03").valor).toBe(180);
+      expect(byMonth("12").valor).toBe(180);
+    });
+
+    it("CA-07, CA-09: THIS_AND_FUTURE em serie continua (sem dataFimRecorrencia) move raiz antes de copiar historico sem violar unique key", async () => {
+      const raizContinua = {
+        ...makeRaizPaga(),
+        dataFimRecorrencia: null,
+      };
+      const rows = createInMemoryUniqueSeriesRepo([raizContinua]);
+
+      await gastoService.atualizarGasto(
+        raizId,
+        {
+          valor: 150,
+          escopoEdicao: "THIS_AND_FUTURE",
+          targetCompetencia: "2027-03",
+          dataVencimento: new Date("2027-03-10T00:00:00.000Z"),
+        },
+        userId,
+      );
+
+      const byMonth = (mm: string) => rows.find((r) => new Date(r.competencia).toISOString().startsWith(`2027-${mm}`));
+      expect(byMonth("01").valor).toBe(200);
+      expect(byMonth("01").status).toBe("pago");
+      expect(byMonth("01").dataPagamento).toEqual(new Date("2027-01-10T00:00:00.000Z"));
+      expect(byMonth("02").valor).toBe(200);
+      expect(byMonth("02").status).toBe("pendente");
+      expect(byMonth("03").valor).toBe(150);
+      expect(byMonth("03").status).toBe("pendente");
+      expect(byMonth("03").dataPagamento).toBeNull();
+    });
+  });
 });

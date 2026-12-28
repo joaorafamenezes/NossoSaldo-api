@@ -366,91 +366,23 @@ class GastoService {
 
         const registrosSerie = await gastoRepository.listarGastosDaSerieRecorrente(recorrenciaPaiId);
         const faturasParaRecalcular = new Set<string>();
+        const raizOriginal = { ...gastoRaiz };
+        const competenciaRaiz = this.getCompetenciaBase(raizOriginal);
+        const chaveMesRaiz = this.getMesKey(competenciaRaiz);
 
-        // Se a edicao com THIS_AND_FUTURE comeca apos a raiz, preserva o historico da raiz e dos meses anteriores sem registro fisico
-        const competenciaRaiz = this.getCompetenciaBase(gastoRaiz);
-        if (!allSeries && competenciaInicial.getTime() > competenciaRaiz.getTime()) {
-            const chaveMesRaiz = this.getMesKey(competenciaRaiz);
-            const jaExisteHistoricoRaiz = registrosSerie.some(
-                (r: any) => r.id !== gastoRaiz.id && this.getMesKey(this.getCompetenciaBase(r)) === chaveMesRaiz,
-            );
-
-            if (!jaExisteHistoricoRaiz) {
-                await gastoRepository.criarGastoUsuarioLogado({
-                    descricao: gastoRaiz.descricao,
-                    tipo: gastoRaiz.tipo,
-                    status: gastoRaiz.status,
-                    origemLancamento: "recorrente",
-                    numeroParcelas: 1,
-                    naoCompartilhar: Boolean(gastoRaiz.naoCompartilhar),
-                    valor: Number(gastoRaiz.valor),
-                    competencia: competenciaRaiz,
-                    dataVencimento: gastoRaiz.dataVencimento,
-                    dataPagamento: gastoRaiz.dataPagamento,
-                    observacao: gastoRaiz.observacao ?? undefined,
-                    categoriaId: gastoRaiz.categoriaId,
-                    responsavelId: gastoRaiz.responsavelId,
-                    cartaoCreditoId: gastoRaiz.cartaoCreditoId ?? null,
-                    faturaCartaoId: gastoRaiz.faturaCartaoId ?? null,
-                    recorrenciaPaiId: gastoRaiz.id,
-                    dataInicioRecorrencia: gastoRaiz.dataInicioRecorrencia ?? null,
-                    dataFimRecorrencia: gastoRaiz.dataFimRecorrencia ?? null,
-                });
-            }
-
-            // Preserva tambem meses intermediarios entre a raiz e o mes alvo que ainda nao possuem registro fisico
-            const mesSeguinteARaiz = new Date(Date.UTC(competenciaRaiz.getUTCFullYear(), competenciaRaiz.getUTCMonth() + 1, 1));
-            const mesAnteriorAoAlvo = new Date(Date.UTC(competenciaInicial.getUTCFullYear(), competenciaInicial.getUTCMonth() - 1, 1));
-            if (mesSeguinteARaiz.getTime() <= mesAnteriorAoAlvo.getTime()) {
-                const chavesExistentes = new Set(
-                    registrosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
-                );
-                const mesesIntermediarios = this.getMesesNoPeriodo(mesSeguinteARaiz, mesAnteriorAoAlvo);
-
-                for (const mesIntermediario of mesesIntermediarios) {
-                    const chaveIntermediario = this.getMesKey(mesIntermediario);
-                    if (chavesExistentes.has(chaveIntermediario)) {
-                        continue;
-                    }
-                    const vencIntermediario = gastoRepository.calcularDataVencimentoRecorrente(
-                        new Date(gastoRaiz.dataVencimento ?? dataVencimentoReferencia),
-                        mesIntermediario,
-                    );
-                    await gastoRepository.criarGastoUsuarioLogado({
-                        descricao: gastoRaiz.descricao,
-                        tipo: gastoRaiz.tipo,
-                        status: "pendente",
-                        origemLancamento: "recorrente",
-                        numeroParcelas: 1,
-                        naoCompartilhar: Boolean(gastoRaiz.naoCompartilhar),
-                        valor: Number(gastoRaiz.valor),
-                        competencia: mesIntermediario,
-                        dataVencimento: vencIntermediario,
-                        dataPagamento: undefined,
-                        observacao: gastoRaiz.observacao ?? undefined,
-                        categoriaId: gastoRaiz.categoriaId,
-                        responsavelId: gastoRaiz.responsavelId,
-                        cartaoCreditoId: gastoRaiz.cartaoCreditoId ?? null,
-                        faturaCartaoId: null,
-                        recorrenciaPaiId: gastoRaiz.id,
-                        dataInicioRecorrencia: gastoRaiz.dataInicioRecorrencia ?? null,
-                        dataFimRecorrencia: gastoRaiz.dataFimRecorrencia ?? null,
-                    });
-                }
-            }
-        }
-
-        const registrosSerieAtualizados = await gastoRepository.listarGastosDaSerieRecorrente(recorrenciaPaiId);
         const registrosPorMes = new Map(
-            registrosSerieAtualizados.map((registro: any) => [this.getMesKey(this.getCompetenciaBase(registro)), registro]),
+            registrosSerie.map((registro: any) => [this.getMesKey(this.getCompetenciaBase(registro)), registro]),
         );
 
-        let raizReaproveitadaParaCompInicial = false;
-        if (!allSeries && competenciaInicial.getTime() > competenciaRaiz.getTime()) {
-            if (!registrosPorMes.has(chaveCompInicial)) {
-                registrosPorMes.set(chaveCompInicial, gastoRaiz);
-                raizReaproveitadaParaCompInicial = true;
-            }
+        // So reaproveita/move a raiz quando o mes alvo ainda nao possui registro fisico proprio.
+        // Quando o mes alvo ja existe (ex.: serie com dataFimRecorrencia materializada), a raiz permanece intacta em competenciaRaiz.
+        const raizReaproveitadaParaCompInicial =
+            !allSeries
+            && competenciaInicial.getTime() > competenciaRaiz.getTime()
+            && !registrosPorMes.has(chaveCompInicial);
+
+        if (raizReaproveitadaParaCompInicial) {
+            registrosPorMes.set(chaveCompInicial, raizOriginal);
         }
 
         const camposEmCascata: iAtualizarGasto = {
@@ -472,7 +404,7 @@ class GastoService {
             : [
                 ...new Set([
                     chaveCompInicial,
-                    ...registrosSerieAtualizados.map((registro: any) => this.getMesKey(this.getCompetenciaBase(registro))),
+                    ...registrosSerie.map((registro: any) => this.getMesKey(this.getCompetenciaBase(registro))),
                 ]),
             ]
                 .map((key) => {
@@ -520,7 +452,7 @@ class GastoService {
                 }
 
                 const isMesAlvo = chaveMes === chaveCompInicial;
-                const isRaizReaproveitada = raizReaproveitadaParaCompInicial && registroExistente.id === gastoRaiz.id && isMesAlvo;
+                const isRaizReaproveitada = raizReaproveitadaParaCompInicial && registroExistente.id === raizOriginal.id && isMesAlvo;
 
                 let statusOverrides: Partial<iAtualizarGasto> = {};
                 if (isRaizReaproveitada) {
@@ -569,6 +501,77 @@ class GastoService {
 
             if (novoGasto && (novoGasto as any).faturaCartaoId) {
                 faturasParaRecalcular.add((novoGasto as any).faturaCartaoId);
+            }
+        }
+
+        // Apos mover a raiz para competenciaInicial (liberando a chave unica [recorrenciaPaiId, competenciaRaiz]),
+        // grava a copia historica da raiz se ainda nao houver outro registro em competenciaRaiz.
+        if (raizReaproveitadaParaCompInicial) {
+            const jaExisteHistoricoRaiz = registrosSerie.some(
+                (r: any) => r.id !== raizOriginal.id && this.getMesKey(this.getCompetenciaBase(r)) === chaveMesRaiz,
+            );
+
+            if (!jaExisteHistoricoRaiz) {
+                await gastoRepository.criarGastoUsuarioLogado({
+                    descricao: raizOriginal.descricao,
+                    tipo: raizOriginal.tipo,
+                    status: raizOriginal.status,
+                    origemLancamento: "recorrente",
+                    numeroParcelas: 1,
+                    naoCompartilhar: Boolean(raizOriginal.naoCompartilhar),
+                    valor: Number(raizOriginal.valor),
+                    competencia: competenciaRaiz,
+                    dataVencimento: raizOriginal.dataVencimento,
+                    dataPagamento: raizOriginal.dataPagamento,
+                    observacao: raizOriginal.observacao ?? undefined,
+                    categoriaId: raizOriginal.categoriaId,
+                    responsavelId: raizOriginal.responsavelId,
+                    cartaoCreditoId: raizOriginal.cartaoCreditoId ?? null,
+                    faturaCartaoId: raizOriginal.faturaCartaoId ?? null,
+                    recorrenciaPaiId: raizOriginal.id,
+                    dataInicioRecorrencia: raizOriginal.dataInicioRecorrencia ?? null,
+                    dataFimRecorrencia: raizOriginal.dataFimRecorrencia ?? null,
+                });
+            }
+        }
+
+        // Preserva meses intermediarios entre a raiz e o mes alvo que ainda nao possuem registro fisico
+        if (!allSeries && competenciaInicial.getTime() > competenciaRaiz.getTime()) {
+            const mesSeguinteARaiz = new Date(Date.UTC(competenciaRaiz.getUTCFullYear(), competenciaRaiz.getUTCMonth() + 1, 1));
+            const mesAnteriorAoAlvo = new Date(Date.UTC(competenciaInicial.getUTCFullYear(), competenciaInicial.getUTCMonth() - 1, 1));
+            if (mesSeguinteARaiz.getTime() <= mesAnteriorAoAlvo.getTime()) {
+                const mesesIntermediarios = this.getMesesNoPeriodo(mesSeguinteARaiz, mesAnteriorAoAlvo);
+
+                for (const mesIntermediario of mesesIntermediarios) {
+                    const chaveIntermediario = this.getMesKey(mesIntermediario);
+                    if (registrosPorMes.has(chaveIntermediario)) {
+                        continue;
+                    }
+                    const vencIntermediario = gastoRepository.calcularDataVencimentoRecorrente(
+                        new Date(raizOriginal.dataVencimento ?? dataVencimentoReferencia),
+                        mesIntermediario,
+                    );
+                    await gastoRepository.criarGastoUsuarioLogado({
+                        descricao: raizOriginal.descricao,
+                        tipo: raizOriginal.tipo,
+                        status: "pendente",
+                        origemLancamento: "recorrente",
+                        numeroParcelas: 1,
+                        naoCompartilhar: Boolean(raizOriginal.naoCompartilhar),
+                        valor: Number(raizOriginal.valor),
+                        competencia: mesIntermediario,
+                        dataVencimento: vencIntermediario,
+                        dataPagamento: undefined,
+                        observacao: raizOriginal.observacao ?? undefined,
+                        categoriaId: raizOriginal.categoriaId,
+                        responsavelId: raizOriginal.responsavelId,
+                        cartaoCreditoId: raizOriginal.cartaoCreditoId ?? null,
+                        faturaCartaoId: null,
+                        recorrenciaPaiId: raizOriginal.id,
+                        dataInicioRecorrencia: raizOriginal.dataInicioRecorrencia ?? null,
+                        dataFimRecorrencia: raizOriginal.dataFimRecorrencia ?? null,
+                    });
+                }
             }
         }
 
