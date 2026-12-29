@@ -79,7 +79,7 @@ describe("UsuarioRepository", () => {
     const usuario = { id: "1", nome: "Joao", email: "joao@example.com" };
     mockPrisma.usuario.findUnique.mockResolvedValue(usuario);
 
-    await expect(usuarioRepository.listarUsuarioPorId("1")).resolves.toEqual(usuario);
+    await expect(usuarioRepository.listarUsuarioPorId("1")).resolves.toEqual({ ...usuario, possuiFotoPerfil: false, fotoPerfilAtualizadaEm: null });
   });
 
   it("should map generic database errors to 500 when fetching by id", async () => {

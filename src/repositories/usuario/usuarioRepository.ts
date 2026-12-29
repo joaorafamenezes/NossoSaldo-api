@@ -49,7 +49,7 @@ export class PrismaUsuarioRepository implements UsuarioRepositoryPort {
 
   async listarUsuarioPorId(id: string) {
     try {
-      return await this.prisma.usuario.findUnique({
+      const usuario = await this.prisma.usuario.findUnique({
         where: { id },
         select: {
           id: true,
@@ -59,8 +59,24 @@ export class PrismaUsuarioRepository implements UsuarioRepositoryPort {
           emailVerifiedAt: true,
           createdAt: true,
           updatedAt: true,
+          fotoPerfil: {
+            select: {
+              updatedAt: true,
+            },
+          },
         },
       });
+
+      if (!usuario) {
+        return null;
+      }
+
+      const { fotoPerfil, ...rest } = usuario;
+      return {
+        ...rest,
+        possuiFotoPerfil: Boolean(fotoPerfil),
+        fotoPerfilAtualizadaEm: fotoPerfil?.updatedAt ?? null,
+      };
     } catch (error) {
       throw createRepositoryError(error, "Nao foi possivel buscar o usuario.");
     }

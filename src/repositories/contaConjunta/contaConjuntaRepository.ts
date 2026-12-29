@@ -38,16 +38,56 @@ export class PrismaContaConjuntaRepository implements ContaConjuntaRepositoryPor
 
   async listarContasConjuntasPorUsuarioId(usuarioId: string) {
     try {
-      return await this.prisma.contaConjunta.findMany({
+      const contas = await this.prisma.contaConjunta.findMany({
         where: {
           deletedAt: null,
           OR: [{ usuario1Id: usuarioId }, { usuario2Id: usuarioId }],
         },
         include: {
-          usuario1: { select: { id: true, nome: true, email: true } },
-          usuario2: { select: { id: true, nome: true, email: true } },
+          usuario1: {
+            select: {
+              id: true,
+              nome: true,
+              email: true,
+              fotoPerfil: { select: { updatedAt: true } },
+            },
+          },
+          usuario2: {
+            select: {
+              id: true,
+              nome: true,
+              email: true,
+              fotoPerfil: { select: { updatedAt: true } },
+            },
+          },
         },
       });
+
+      return contas.map((conta) => ({
+        ...conta,
+        ...(conta.usuario1
+          ? {
+              usuario1: {
+                id: conta.usuario1.id,
+                nome: conta.usuario1.nome,
+                email: conta.usuario1.email,
+                possuiFotoPerfil: Boolean(conta.usuario1.fotoPerfil),
+                fotoPerfilAtualizadaEm: conta.usuario1.fotoPerfil?.updatedAt ?? null,
+              },
+            }
+          : {}),
+        ...(conta.usuario2
+          ? {
+              usuario2: {
+                id: conta.usuario2.id,
+                nome: conta.usuario2.nome,
+                email: conta.usuario2.email,
+                possuiFotoPerfil: Boolean(conta.usuario2.fotoPerfil),
+                fotoPerfilAtualizadaEm: conta.usuario2.fotoPerfil?.updatedAt ?? null,
+              },
+            }
+          : {}),
+      }));
     } catch (error) {
       throw createRepositoryError(error, "Nao foi possivel listar as contas conjuntas.");
     }

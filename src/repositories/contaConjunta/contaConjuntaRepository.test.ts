@@ -100,6 +100,7 @@ describe("ContaConjuntaRepository", () => {
             id: true,
             nome: true,
             email: true,
+            fotoPerfil: { select: { updatedAt: true } },
           },
         },
         usuario2: {
@@ -107,6 +108,7 @@ describe("ContaConjuntaRepository", () => {
             id: true,
             nome: true,
             email: true,
+            fotoPerfil: { select: { updatedAt: true } },
           },
         },
       },

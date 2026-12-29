@@ -60,6 +60,7 @@ model Usuario {
   iaConfiguracao           IaConfiguracao?
   iaConversas              IaConversa[]
   releaseViews            UsuarioReleaseView[]
+  fotoPerfil              FotoPerfil?
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
 }
@@ -296,5 +297,18 @@ model UsuarioReleaseView {
   usuario       Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
 
   @@unique([usuarioId, versao])
+  @@index([usuarioId])
+}
+
+model FotoPerfil {
+  id        String   @id @default(uuid())
+  usuarioId String   @unique
+  usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  dados     Bytes
+  mimeType  String   @db.VarChar(50)
+  tamanho   Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   @@index([usuarioId])
 }
