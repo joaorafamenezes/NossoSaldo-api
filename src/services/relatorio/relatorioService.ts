@@ -41,6 +41,7 @@ function acrescentarOcorrenciasVirtuais(
     ano: number,
     usuarioLogadoId: string,
     contaConjunta: boolean,
+    competenciasExcluidas: Record<string, string[]> = {},
 ) {
     const gastosFisicos = movimentos
         .filter((movimento) => movimento.recorrenciaId || movimento.recorrenciaPaiId)
@@ -56,6 +57,7 @@ function acrescentarOcorrenciasVirtuais(
             de: new Date(Date.UTC(ano, 0, 1, 0, 0, 0, 0)),
             ate: new Date(Date.UTC(ano, 11, 31, 23, 59, 59, 999)),
         },
+        competenciasExcluidas,
     );
 
     for (const ocorrencia of combinados) {
@@ -88,7 +90,11 @@ function indiceMes(ano: number, mes: number): number {
     return ano * 12 + mes;
 }
 
-function acrescentarSeriesLegadas(movimentos: MovimentoProjecaoPersistido[], ano: number): number {
+function acrescentarSeriesLegadas(
+    movimentos: MovimentoProjecaoPersistido[],
+    ano: number,
+    competenciasExcluidas: Record<string, string[]> = {},
+): number {
     const series = new Map<string, MovimentoProjecaoPersistido[]>();
 
     for (const movimento of movimentos) {
@@ -125,9 +131,17 @@ function acrescentarSeriesLegadas(movimentos: MovimentoProjecaoPersistido[], ano
         const inicioIndice = indiceMes(inicio.inicioAno, inicio.inicioMes);
         const fimIndice = limites.fimAno && limites.fimMes ? indiceMes(limites.fimAno, limites.fimMes) : null;
 
+        const excluidosSerie = new Set(competenciasExcluidas[limites.id] ?? []);
+
         for (let mes = 1; mes <= 12; mes += 1) {
             const indice = indiceMes(ano, mes);
-            if (indice < inicioIndice || (fimIndice !== null && indice > fimIndice) || ocupados.has(mes)) {
+            const mesKey = `${ano}-${String(mes).padStart(2, "0")}`;
+            if (
+                indice < inicioIndice ||
+                (fimIndice !== null && indice > fimIndice) ||
+                ocupados.has(mes) ||
+                excluidosSerie.has(mesKey)
+            ) {
                 continue;
             }
 
@@ -314,14 +328,25 @@ class RelatorioService{
             new Date(Date.UTC(ano, 0, 1, 0, 0, 0, 0)),
             new Date(Date.UTC(ano, 11, 31, 23, 59, 59, 999)),
         );
+        const seriesIdsParaExclusoes = Array.from(new Set([
+            ...recorrencias.map((r: any) => r.id),
+            ...movimentos.map((m) => m.serieLegada?.id).filter(Boolean) as string[],
+            ...movimentos.map((m) => m.recorrenciaPaiId).filter(Boolean) as string[],
+            ...movimentos.map((m) => m.recorrenciaId).filter(Boolean) as string[],
+        ]));
+        const competenciasExcluidas = seriesIdsParaExclusoes.length > 0 && typeof gastoService.listarCompetenciasExcluidasPorSeries === "function"
+            ? await gastoService.listarCompetenciasExcluidasPorSeries(seriesIdsParaExclusoes)
+            : {};
+
         acrescentarOcorrenciasVirtuais(
             movimentos,
             recorrencias,
             ano,
             usuarioId,
             Boolean(contaConjuntaAtiva),
+            competenciasExcluidas,
         );
-        acrescentarSeriesLegadas(movimentos, ano);
+        acrescentarSeriesLegadas(movimentos, ano, competenciasExcluidas);
 
         return montarProjecaoAnual({
             movimentos,
