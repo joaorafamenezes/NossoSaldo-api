@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { createRepositoryError } from "../../errors/httpError";
 import iAtualizarGasto from "../../@types/gasto/iAtualizarGasto";
+import { ExecutarExclusaoComEscopoInput } from "../../@types/gasto/iDeletarGasto";
 import iCriarGasto from "../../@types/gasto/iCriarGasto";
 import { prisma as defaultPrisma } from "../../lib/prisma";
 import { GastoRepositoryPort } from "../../ports/outbound/gastoRepositoryPort";
@@ -616,6 +617,206 @@ export class PrismaGastoRepository implements GastoRepositoryPort {
       });
     } catch (error) {
       throw createRepositoryError(error, "Nao foi possivel atualizar o gasto.");
+    }
+  }
+
+
+  async listarGastosExcluidosDaSerieRecorrente(recorrenciaPaiId: string) {
+    try {
+      return await this.prisma.gasto.findMany({
+        where: {
+          deletedAt: { not: null },
+          origemLancamento: "recorrente",
+          OR: [
+            { recorrenciaPaiId },
+            { recorrenciaId: recorrenciaPaiId },
+          ],
+        },
+        orderBy: { competencia: "asc" },
+      });
+    } catch (error) {
+      throw createRepositoryError(error, "Nao foi possivel listar os gastos excluidos da serie recorrente.");
+    }
+  }
+
+  async listarCompetenciasExcluidasPorSeries(seriesIds: string[]): Promise<Record<string, string[]>> {
+    try {
+      const uniqueIds = Array.from(new Set(seriesIds.filter(Boolean)));
+      if (uniqueIds.length === 0) {
+        return {};
+      }
+
+      const excluidos = await this.prisma.gasto.findMany({
+        where: {
+          deletedAt: { not: null },
+          origemLancamento: "recorrente",
+          OR: [
+            { recorrenciaPaiId: { in: uniqueIds } },
+            { recorrenciaId: { in: uniqueIds } },
+          ],
+        },
+        select: {
+          recorrenciaPaiId: true,
+          recorrenciaId: true,
+          competencia: true,
+          dataVencimento: true,
+        },
+      });
+
+      const mapa = new Map<string, Set<string>>();
+      for (const item of excluidos) {
+        const refDate = item.competencia ?? item.dataVencimento;
+        if (!refDate) continue;
+        const d = new Date(refDate);
+        if (Number.isNaN(d.getTime())) continue;
+        const mesKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+
+        for (const keyId of [item.recorrenciaPaiId, item.recorrenciaId]) {
+          if (!keyId) continue;
+          if (!mapa.has(keyId)) mapa.set(keyId, new Set<string>());
+          mapa.get(keyId)!.add(mesKey);
+        }
+      }
+
+      const result: Record<string, string[]> = {};
+      for (const [k, set] of mapa.entries()) {
+        result[k] = Array.from(set).sort();
+      }
+      return result;
+    } catch (error) {
+      throw createRepositoryError(error, "Nao foi possivel listar competencias excluidas das series.");
+    }
+  }
+
+  async executarExclusaoComEscopoTransacional(input: ExecutarExclusaoComEscopoInput) {
+    try {
+      const now = new Date();
+      return await this.prisma.$transaction(async (tx) => {
+        if (input.promoverRaiz) {
+          const { antigaRaizId, novaRaizId, dataInicioRecorrencia, dataFimRecorrencia } = input.promoverRaiz;
+          await tx.gasto.updateMany({
+            where: { recorrenciaPaiId: antigaRaizId },
+            data: { recorrenciaPaiId: novaRaizId },
+          });
+          await tx.gasto.update({
+            where: { id: novaRaizId },
+            data: {
+              recorrenciaPaiId: novaRaizId,
+              ...(dataInicioRecorrencia !== undefined ? { dataInicioRecorrencia } : {}),
+              ...(dataFimRecorrencia !== undefined ? { dataFimRecorrencia } : {}),
+            },
+          });
+        }
+
+        if (input.deslocarRaiz) {
+          const { raizId, novaCompetencia, novaDataVencimento, novaFaturaCartaoId } = input.deslocarRaiz;
+          await tx.gasto.update({
+            where: { id: raizId },
+            data: {
+              competencia: novaCompetencia,
+              dataVencimento: novaDataVencimento,
+              status: "pendente",
+              dataPagamento: null,
+              faturaCartaoId: novaFaturaCartaoId,
+            },
+          });
+        }
+
+        if (input.idsParaExcluir.length > 0) {
+          await tx.gasto.updateMany({
+            where: { id: { in: input.idsParaExcluir } },
+            data: {
+              deletedAt: now,
+              status: "cancelado",
+              faturaCartaoId: null,
+            },
+          });
+        }
+
+        for (const tomb of input.tombstonesParaCriar) {
+          await tx.gasto.create({
+            data: {
+              descricao: tomb.descricao,
+              tipo: tomb.tipo,
+              status: "cancelado",
+              origemLancamento: "recorrente",
+              numeroParcelas: 1,
+              naoCompartilhar: tomb.naoCompartilhar,
+              valor: tomb.valor,
+              competencia: tomb.competencia,
+              dataVencimento: tomb.dataVencimento,
+              dataPagamento: null,
+              observacao: tomb.observacao ?? null,
+              categoriaId: tomb.categoriaId,
+              responsavelId: tomb.responsavelId,
+              cartaoCreditoId: tomb.cartaoCreditoId ?? null,
+              faturaCartaoId: null,
+              recorrenciaPaiId: tomb.recorrenciaPaiId ?? null,
+              recorrenciaId: tomb.recorrenciaId ?? null,
+              dataInicioRecorrencia: tomb.dataInicioRecorrencia ?? null,
+              dataFimRecorrencia: tomb.dataFimRecorrencia ?? null,
+              deletedAt: now,
+            },
+          });
+        }
+
+        if (input.atualizarDataFimSobreviventes && input.atualizarDataFimSobreviventes.ids.length > 0) {
+          await tx.gasto.updateMany({
+            where: { id: { in: input.atualizarDataFimSobreviventes.ids } },
+            data: {
+              dataFimRecorrencia: input.atualizarDataFimSobreviventes.dataFimRecorrencia,
+            },
+          });
+        }
+
+        if (input.atualizarRecorrencia) {
+          const { id, dataFim, marcarExcluida } = input.atualizarRecorrencia;
+          await tx.recorrencia.update({
+            where: { id },
+            data: {
+              dataFim,
+              ...(marcarExcluida ? { deletedAt: now } : {}),
+            },
+          });
+        }
+
+        const faturasUnicas = Array.from(new Set(input.faturasParaRecalcular.filter(Boolean)));
+        for (const faturaCartaoId of faturasUnicas) {
+          const [gastosAgg, lancamentosAgg] = await Promise.all([
+            tx.gasto.aggregate({
+              _sum: { valor: true },
+              where: {
+                faturaCartaoId,
+                deletedAt: null,
+                tipo: "despesa",
+                status: { not: "cancelado" },
+                origemLancamento: { not: "parcelado" },
+              },
+            }),
+            tx.lancamentoBase.aggregate({
+              _sum: { valorParcela: true },
+              where: {
+                faturaCartaoId,
+                gasto: {
+                  deletedAt: null,
+                  tipo: "despesa",
+                  status: { not: "cancelado" },
+                },
+              },
+            }),
+          ]);
+
+          const total = Number(gastosAgg._sum.valor ?? 0) + Number(lancamentosAgg._sum.valorParcela ?? 0);
+          await tx.faturaCartao.update({
+            where: { id: faturaCartaoId },
+            data: { valorTotal: total },
+          });
+        }
+
+        return { ok: true };
+      });
+    } catch (error) {
+      throw createRepositoryError(error, "Nao foi possivel excluir o gasto recorrente.");
     }
   }
 

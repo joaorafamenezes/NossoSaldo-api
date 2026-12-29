@@ -1,5 +1,14 @@
 import createHttpError from "http-errors";
 import iAtualizarGasto from "../../@types/gasto/iAtualizarGasto";
+import {
+    AcaoMesesFuturosPagos,
+    ContextoExclusaoRecorrencia,
+    EscopoExclusaoRecorrencia,
+    ExecutarExclusaoComEscopoInput,
+    iDeletarGastoOpcoes,
+    MesFuturoPagoInfo,
+    TombstoneGastoInput,
+} from "../../@types/gasto/iDeletarGasto";
 import iCriarGasto from "../../@types/gasto/iCriarGasto";
 import iPagarGasto from "../../@types/gasto/iPagarGasto";
 import { contaConjuntaRepository } from "../../repositories/contaConjunta/contaConjuntaRepository";
@@ -198,9 +207,13 @@ class GastoService {
             if (inicioRecorrencia.getTime() < targetComp.getTime()) {
                 const mesAnterior = new Date(Date.UTC(targetComp.getUTCFullYear(), targetComp.getUTCMonth() - 1, 1));
                 const mesesAnteriores = this.getMesesNoPeriodo(inicioRecorrencia, mesAnterior);
-                const chavesExistentes = new Set(
-                    registrosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
-                );
+                const excluidosSerie = typeof gastoRepository.listarGastosExcluidosDaSerieRecorrente === "function"
+                    ? await gastoRepository.listarGastosExcluidosDaSerieRecorrente(recorrencia.id)
+                    : [];
+                const chavesExistentes = new Set([
+                    ...registrosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+                    ...excluidosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+                ]);
 
                 for (const mes of mesesAnteriores) {
                     const chave = this.getMesKey(mes);
@@ -365,6 +378,12 @@ class GastoService {
         }
 
         const registrosSerie = await gastoRepository.listarGastosDaSerieRecorrente(recorrenciaPaiId);
+        const excluidosSerie = typeof gastoRepository.listarGastosExcluidosDaSerieRecorrente === "function"
+            ? await gastoRepository.listarGastosExcluidosDaSerieRecorrente(recorrenciaPaiId)
+            : [];
+        const chavesExcluidas = new Set(
+            excluidosSerie.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+        );
         const faturasParaRecalcular = new Set<string>();
         const raizOriginal = { ...gastoRaiz };
         const competenciaRaiz = this.getCompetenciaBase(raizOriginal);
@@ -427,6 +446,9 @@ class GastoService {
 
         for (const competencia of mesesDesejados) {
             const chaveMes = this.getMesKey(competencia);
+            if (chavesExcluidas.has(chaveMes)) {
+                continue;
+            }
             const registroExistente = registrosPorMes.get(chaveMes);
             const dataVencimento = gastoRepository.calcularDataVencimentoRecorrente(
                 new Date(dataVencimentoReferencia),
@@ -883,7 +905,51 @@ class GastoService {
                 ate,
             );
 
-            return projecaoRecorrenciaService.gerarProjecoesJIT(gastosFisicos, recorrenciasAtivas, { de, ate });
+            const seriesIds = Array.from(new Set([
+                ...recorrenciasAtivas.map((r: any) => r.id),
+                ...gastosFisicos
+                    .filter((g: any) => g.origemLancamento === "recorrente")
+                    .flatMap((g: any) => [g.recorrenciaPaiId, g.recorrenciaId, g.id])
+                    .filter(Boolean),
+            ]));
+            const competenciasExcluidas = seriesIds.length > 0 && typeof gastoRepository.listarCompetenciasExcluidasPorSeries === "function"
+                ? await gastoRepository.listarCompetenciasExcluidasPorSeries(seriesIds)
+                : {};
+            const gastosComExcluidas = gastosFisicos.map((g: any) => {
+                if (g.origemLancamento !== "recorrente") return g;
+                const keys = [g.recorrenciaId, g.recorrenciaPaiId, g.id].filter(Boolean);
+                const set = new Set<string>();
+                for (const k of keys) {
+                    for (const m of competenciasExcluidas[k] ?? []) set.add(m);
+                }
+                return set.size > 0 ? { ...g, competenciasExcluidas: Array.from(set).sort() } : g;
+            });
+
+            return projecaoRecorrenciaService.gerarProjecoesJIT(
+                gastosComExcluidas,
+                recorrenciasAtivas,
+                { de, ate },
+                competenciasExcluidas,
+            );
+        }
+
+        const seriesIdsSemFiltro = Array.from(new Set(
+            gastosFisicos
+                .filter((g: any) => g.origemLancamento === "recorrente")
+                .flatMap((g: any) => [g.recorrenciaPaiId, g.recorrenciaId, g.id])
+                .filter(Boolean),
+        ));
+        if (seriesIdsSemFiltro.length > 0 && typeof gastoRepository.listarCompetenciasExcluidasPorSeries === "function") {
+            const competenciasExcluidas = await gastoRepository.listarCompetenciasExcluidasPorSeries(seriesIdsSemFiltro);
+            return gastosFisicos.map((g: any) => {
+                if (g.origemLancamento !== "recorrente") return g;
+                const keys = [g.recorrenciaId, g.recorrenciaPaiId, g.id].filter(Boolean);
+                const set = new Set<string>();
+                for (const k of keys) {
+                    for (const m of competenciasExcluidas[k] ?? []) set.add(m);
+                }
+                return set.size > 0 ? { ...g, competenciasExcluidas: Array.from(set).sort() } : g;
+            });
         }
 
         return gastosFisicos;
@@ -1459,7 +1525,670 @@ class GastoService {
         return await gastoRepository.reabrirLancamentoBase(id);
     }
 
-    async deletarGasto(id: string, userId: string) {
+    private parseTargetCompetenciaParam(value?: string | Date): Date | null {
+        if (!value) return null;
+        if (value instanceof Date) {
+            if (Number.isNaN(value.getTime())) return null;
+            return this.getInicioMes(value);
+        }
+        const trimmed = String(value).trim();
+        const ymMatch = /^(\d{4})-(\d{2})$/.exec(trimmed);
+        if (ymMatch) {
+            const ano = Number(ymMatch[1]);
+            const mes = Number(ymMatch[2]);
+            if (mes < 1 || mes > 12) return null;
+            return new Date(Date.UTC(ano, mes - 1, 1));
+        }
+        const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/.exec(trimmed);
+        if (ymdMatch) {
+            const ano = Number(ymdMatch[1]);
+            const mes = Number(ymdMatch[2]);
+            const dia = Number(ymdMatch[3]);
+            if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return null;
+            return new Date(Date.UTC(ano, mes - 1, 1));
+        }
+        return null;
+    }
+
+    private getFimMesAnterior(competencia: Date): Date {
+        return new Date(Date.UTC(competencia.getUTCFullYear(), competencia.getUTCMonth(), 0, 23, 59, 59, 999));
+    }
+
+    private isRegistroPagoNoMes(registro: any): boolean {
+        if (!registro) return false;
+        return registro.status === "pago";
+    }
+
+    private buildMensagemBloqueioPago(isCartaoCredito: boolean): string {
+        return isCartaoCredito
+            ? "Este mês já está pago. Reabra o pagamento pela tela de faturas para poder excluí-lo."
+            : "Este mês já está pago. Reabra o pagamento deste mês para poder excluí-lo.";
+    }
+
+    private formatMesesFuturosPagos(registrosAtivos: any[], targetComp: Date): MesFuturoPagoInfo[] {
+        const targetKey = this.getMesKey(targetComp);
+        return registrosAtivos
+            .filter((r: any) => {
+                const key = this.getMesKey(this.getCompetenciaBase(r));
+                return key > targetKey && this.isRegistroPagoNoMes(r);
+            })
+            .sort((a: any, b: any) =>
+                this.getMesKey(this.getCompetenciaBase(a)).localeCompare(this.getMesKey(this.getCompetenciaBase(b))),
+            )
+            .map((r: any) => ({
+                competencia: this.getMesKey(this.getCompetenciaBase(r)),
+                valor: Number(r.valor),
+                dataPagamento: r.dataPagamento ? new Date(r.dataPagamento).toISOString() : null,
+            }));
+    }
+
+    async listarCompetenciasExcluidasPorSeries(seriesIds: string[]): Promise<Record<string, string[]>> {
+        if (seriesIds.length === 0 || typeof gastoRepository.listarCompetenciasExcluidasPorSeries !== "function") {
+            return {};
+        }
+        return await gastoRepository.listarCompetenciasExcluidasPorSeries(seriesIds);
+    }
+
+    async obterContextoExclusao(
+        id: string,
+        userId: string,
+        targetCompetenciaParam?: string,
+    ): Promise<ContextoExclusaoRecorrencia> {
+        let targetComp: Date | null = null;
+        if (targetCompetenciaParam !== undefined && targetCompetenciaParam !== "") {
+            targetComp = this.parseTargetCompetenciaParam(targetCompetenciaParam);
+            if (!targetComp) {
+                throw createHttpError(400, "Competencia alvo invalida. Use o formato YYYY-MM.");
+            }
+        }
+
+        if (id.startsWith("virtual-")) {
+            const parsed = this.parseVirtualGastoId(id);
+            if (!parsed) {
+                throw createHttpError(404, "Gasto nao encontrado.");
+            }
+            const recorrencia = await recorrenciaRepository.buscarRecorrenciaPorId(parsed.recorrenciaId);
+            if (!recorrencia) {
+                throw createHttpError(404, "Gasto nao encontrado.");
+            }
+            if (recorrencia.responsavelId !== userId) {
+                throw createHttpError(403, "Usuario nao autorizado a excluir este gasto.");
+            }
+
+            const comp = targetComp ?? parsed.competencia;
+            const targetKey = this.getMesKey(comp);
+            const registrosAtivos = await gastoRepository.listarGastosDaSerieRecorrente(recorrencia.id);
+            const registroMes = registrosAtivos.find(
+                (r: any) => this.getMesKey(this.getCompetenciaBase(r)) === targetKey,
+            );
+
+            return {
+                isRecorrente: true,
+                targetCompetencia: targetKey,
+                mesSelecionadoPago: this.isRegistroPagoNoMes(registroMes),
+                isCartaoCredito: Boolean(registroMes?.cartaoCreditoId ?? recorrencia.cartaoCreditoId),
+                mesesFuturosPagos: this.formatMesesFuturosPagos(registrosAtivos, comp),
+            };
+        }
+
+        const gasto = await gastoRepository.buscarGastoPorId(id);
+        if (!gasto) {
+            throw createHttpError(404, "Gasto nao encontrado.");
+        }
+        if (gasto.responsavelId !== userId) {
+            throw createHttpError(403, "Usuario nao autorizado a excluir este gasto.");
+        }
+
+        const comp = targetComp ?? this.getCompetenciaBase(gasto);
+        const targetKey = this.getMesKey(comp);
+
+        if (gasto.origemLancamento !== "recorrente") {
+            return {
+                isRecorrente: false,
+                targetCompetencia: targetKey,
+                mesSelecionadoPago: this.isRegistroPagoNoMes(gasto),
+                isCartaoCredito: Boolean((gasto as any).cartaoCreditoId),
+                mesesFuturosPagos: [],
+            };
+        }
+
+        const serieId = (gasto as any).recorrenciaId || (gasto as any).recorrenciaPaiId || gasto.id;
+        const registrosAtivos = await gastoRepository.listarGastosDaSerieRecorrente(serieId);
+        const registroMes = registrosAtivos.find(
+            (r: any) => this.getMesKey(this.getCompetenciaBase(r)) === targetKey,
+        );
+
+        return {
+            isRecorrente: true,
+            targetCompetencia: targetKey,
+            mesSelecionadoPago: this.isRegistroPagoNoMes(registroMes),
+            isCartaoCredito: Boolean(registroMes?.cartaoCreditoId ?? (gasto as any).cartaoCreditoId),
+            mesesFuturosPagos: this.formatMesesFuturosPagos(registrosAtivos, comp),
+        };
+    }
+
+    private async deletarGastoRecorrenteComEscopo(
+        id: string,
+        userId: string,
+        opcoes: iDeletarGastoOpcoes,
+    ): Promise<{ message: string; escopoExclusao: EscopoExclusaoRecorrencia; targetCompetencia: string }> {
+        const escoposValidos: EscopoExclusaoRecorrencia[] = ["THIS_ONLY", "THIS_AND_FUTURE", "ALL_UNPAID"];
+        if (!opcoes.escopoExclusao || !escoposValidos.includes(opcoes.escopoExclusao)) {
+            throw createHttpError(400, "Escopo de exclusao invalido.");
+        }
+
+        if (
+            opcoes.acaoMesesFuturosPagos !== undefined &&
+            opcoes.acaoMesesFuturosPagos !== "PRESERVE" &&
+            opcoes.acaoMesesFuturosPagos !== "DELETE"
+        ) {
+            throw createHttpError(400, "Acao para meses futuros pagos invalida.");
+        }
+
+        let targetCompParsed: Date | null = null;
+        if (opcoes.targetCompetencia !== undefined && opcoes.targetCompetencia !== "") {
+            targetCompParsed = this.parseTargetCompetenciaParam(opcoes.targetCompetencia);
+            if (!targetCompParsed) {
+                throw createHttpError(400, "Competencia alvo invalida. Use o formato YYYY-MM.");
+            }
+        }
+
+        const escopo = opcoes.escopoExclusao;
+        const acaoFuturosPagos: AcaoMesesFuturosPagos | undefined = opcoes.acaoMesesFuturosPagos;
+        const confirmadosSet = Array.isArray(opcoes.mesesFuturosPagosConfirmados)
+            ? new Set(opcoes.mesesFuturosPagosConfirmados)
+            : null;
+
+        // Modelo B: ID virtual (tabela Recorrencia)
+        if (id.startsWith("virtual-")) {
+            const parsed = this.parseVirtualGastoId(id);
+            if (!parsed) {
+                throw createHttpError(404, "Gasto nao encontrado.");
+            }
+            const recorrencia = await recorrenciaRepository.buscarRecorrenciaPorId(parsed.recorrenciaId);
+            if (!recorrencia) {
+                throw createHttpError(404, "Gasto nao encontrado.");
+            }
+            if (recorrencia.responsavelId !== userId) {
+                throw createHttpError(403, "Usuario nao autorizado a excluir este gasto.");
+            }
+
+            const targetComp = targetCompParsed ?? parsed.competencia;
+            const targetKey = this.getMesKey(targetComp);
+            const registrosAtivos = await gastoRepository.listarGastosDaSerieRecorrente(recorrencia.id);
+            const registrosExcluidos = typeof gastoRepository.listarGastosExcluidosDaSerieRecorrente === "function"
+                ? await gastoRepository.listarGastosExcluidosDaSerieRecorrente(recorrencia.id)
+                : [];
+            const chavesJaExcluidas = new Set(
+                registrosExcluidos.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+            );
+
+            const registroMes = registrosAtivos.find(
+                (r: any) => this.getMesKey(this.getCompetenciaBase(r)) === targetKey,
+            );
+            const isCartaoCredito = Boolean(registroMes?.cartaoCreditoId ?? recorrencia.cartaoCreditoId);
+
+            if (this.isRegistroPagoNoMes(registroMes)) {
+                throw Object.assign(
+                    createHttpError(409, this.buildMensagemBloqueioPago(isCartaoCredito)),
+                    {
+                        code: "MES_SELECIONADO_PAGO",
+                        details: { isCartaoCredito, targetCompetencia: targetKey },
+                    },
+                );
+            }
+
+            const mesesFuturosPagos = this.formatMesesFuturosPagos(registrosAtivos, targetComp);
+            if (escopo === "THIS_AND_FUTURE" && mesesFuturosPagos.length > 0) {
+                if (!acaoFuturosPagos) {
+                    throw Object.assign(
+                        createHttpError(400, "Existem meses futuros pagos. Escolha se deseja preserva-los ou exclui-los."),
+                        {
+                            code: "FUTUROS_PAGOS_REQUER_ESCOLHA",
+                            details: { mesesFuturosPagos },
+                        },
+                    );
+                }
+                if (acaoFuturosPagos === "DELETE" && confirmadosSet) {
+                    const temNovoPago = mesesFuturosPagos.some((m) => !confirmadosSet.has(m.competencia));
+                    if (temNovoPago) {
+                        throw Object.assign(
+                            createHttpError(409, "Ha novos meses futuros pagos desde a abertura do dialogo. Confirme novamente."),
+                            {
+                                code: "FUTUROS_PAGOS_DESATUALIZADOS",
+                                details: { mesesFuturosPagos },
+                            },
+                        );
+                    }
+                }
+            }
+
+            const idsParaExcluir: string[] = [];
+            const tombstonesParaCriar: TombstoneGastoInput[] = [];
+            const faturasParaRecalcular: string[] = [];
+            let atualizarRecorrencia: ExecutarExclusaoComEscopoInput["atualizarRecorrencia"];
+            let atualizarDataFimSobreviventes: ExecutarExclusaoComEscopoInput["atualizarDataFimSobreviventes"];
+
+            if (escopo === "THIS_ONLY") {
+                if (registroMes) {
+                    idsParaExcluir.push(registroMes.id);
+                    if ((registroMes as any).faturaCartaoId) {
+                        faturasParaRecalcular.push((registroMes as any).faturaCartaoId);
+                    }
+                } else if (!chavesJaExcluidas.has(targetKey)) {
+                    tombstonesParaCriar.push({
+                        descricao: recorrencia.descricao,
+                        tipo: recorrencia.tipo as "receita" | "despesa",
+                        naoCompartilhar: Boolean(recorrencia.naoCompartilhar),
+                        valor: Number(recorrencia.valor),
+                        competencia: targetComp,
+                        dataVencimento: projecaoRecorrenciaService.calcularDataVencimentoNoMes(
+                            recorrencia.diaVencimento,
+                            targetComp,
+                        ),
+                        observacao: recorrencia.observacao ?? null,
+                        categoriaId: recorrencia.categoriaId,
+                        responsavelId: recorrencia.responsavelId,
+                        cartaoCreditoId: recorrencia.cartaoCreditoId ?? null,
+                        recorrenciaId: recorrencia.id,
+                        dataInicioRecorrencia: recorrencia.dataInicio ? new Date(recorrencia.dataInicio) : null,
+                        dataFimRecorrencia: recorrencia.dataFim ? new Date(recorrencia.dataFim) : null,
+                    });
+                }
+            } else if (escopo === "THIS_AND_FUTURE") {
+                const fimAnterior = this.getFimMesAnterior(targetComp);
+                const inicioRec = this.getInicioMes(new Date(recorrencia.dataInicio));
+                const sobreviventes: any[] = [];
+
+                for (const r of registrosAtivos) {
+                    const key = this.getMesKey(this.getCompetenciaBase(r));
+                    if (key >= targetKey) {
+                        const isFuturoPago = key > targetKey && this.isRegistroPagoNoMes(r);
+                        if (isFuturoPago && acaoFuturosPagos === "PRESERVE") {
+                            sobreviventes.push(r);
+                        } else {
+                            idsParaExcluir.push(r.id);
+                            if ((r as any).faturaCartaoId) {
+                                faturasParaRecalcular.push((r as any).faturaCartaoId);
+                            }
+                        }
+                    } else {
+                        sobreviventes.push(r);
+                    }
+                }
+
+                atualizarRecorrencia = {
+                    id: recorrencia.id,
+                    dataFim: fimAnterior,
+                    marcarExcluida: targetComp.getTime() <= inicioRec.getTime(),
+                };
+
+                if (sobreviventes.length > 0) {
+                    atualizarDataFimSobreviventes = {
+                        ids: sobreviventes.map((s: any) => s.id),
+                        dataFimRecorrencia: fimAnterior,
+                    };
+                }
+            } else if (escopo === "ALL_UNPAID") {
+                const inicioRec = this.getInicioMes(new Date(recorrencia.dataInicio));
+                const fimEncerrado = this.getFimMesAnterior(inicioRec);
+                const sobreviventes: any[] = [];
+
+                for (const r of registrosAtivos) {
+                    if (this.isRegistroPagoNoMes(r)) {
+                        sobreviventes.push(r);
+                    } else {
+                        idsParaExcluir.push(r.id);
+                        if ((r as any).faturaCartaoId) {
+                            faturasParaRecalcular.push((r as any).faturaCartaoId);
+                        }
+                    }
+                }
+
+                atualizarRecorrencia = {
+                    id: recorrencia.id,
+                    dataFim: fimEncerrado,
+                    marcarExcluida: true,
+                };
+
+                if (sobreviventes.length > 0) {
+                    atualizarDataFimSobreviventes = {
+                        ids: sobreviventes.map((s: any) => s.id),
+                        dataFimRecorrencia: fimEncerrado,
+                    };
+                }
+            }
+
+            await gastoRepository.executarExclusaoComEscopoTransacional({
+                idsParaExcluir,
+                tombstonesParaCriar,
+                atualizarDataFimSobreviventes,
+                atualizarRecorrencia,
+                faturasParaRecalcular,
+            });
+
+            return {
+                message: "Gasto recorrente excluido com sucesso.",
+                escopoExclusao: escopo,
+                targetCompetencia: targetKey,
+            };
+        }
+
+        // Modelo A (série em Gasto) ou físico vinculado a Recorrencia
+        const gasto = await gastoRepository.buscarGastoPorId(id);
+        if (!gasto) {
+            throw createHttpError(404, "Gasto nao encontrado.");
+        }
+        if (gasto.responsavelId !== userId) {
+            throw createHttpError(403, "Usuario nao autorizado a excluir este gasto.");
+        }
+        if (gasto.origemLancamento !== "recorrente") {
+            throw createHttpError(400, "Exclusao com escopo e permitida apenas para lancamentos recorrentes.");
+        }
+
+        const targetComp = targetCompParsed ?? this.getCompetenciaBase(gasto);
+        const targetKey = this.getMesKey(targetComp);
+
+        // Se o gasto fisico pertence a uma regra na tabela Recorrencia, delega para a mesma logica de Recorrencia
+        if ((gasto as any).recorrenciaId) {
+            const virtualId = `virtual-${(gasto as any).recorrenciaId}-${targetKey}`;
+            const rec = await recorrenciaRepository.buscarRecorrenciaPorId((gasto as any).recorrenciaId);
+            if (rec) {
+                return await this.deletarGastoRecorrenteComEscopo(virtualId, userId, {
+                    ...opcoes,
+                    targetCompetencia: targetKey,
+                });
+            }
+        }
+
+        const serieId = (gasto as any).recorrenciaPaiId || gasto.id;
+        const registrosAtivos = await gastoRepository.listarGastosDaSerieRecorrente(serieId);
+        // Garante que o proprio gasto esteja na lista caso nao tenha recorrenciaPaiId preenchido
+        const ativosSerie = registrosAtivos.some((r: any) => r.id === gasto.id)
+            ? registrosAtivos
+            : [...registrosAtivos, gasto];
+
+        const registrosExcluidos = typeof gastoRepository.listarGastosExcluidosDaSerieRecorrente === "function"
+            ? await gastoRepository.listarGastosExcluidosDaSerieRecorrente(serieId)
+            : [];
+        const chavesJaExcluidas = new Set(
+            registrosExcluidos.map((r: any) => this.getMesKey(this.getCompetenciaBase(r))),
+        );
+
+        const raizAtual = ativosSerie.find((r: any) => r.id === serieId) ?? gasto;
+        const registroMes = ativosSerie.find(
+            (r: any) => this.getMesKey(this.getCompetenciaBase(r)) === targetKey,
+        );
+        const isCartaoCredito = Boolean(registroMes?.cartaoCreditoId ?? (raizAtual as any).cartaoCreditoId);
+
+        if (this.isRegistroPagoNoMes(registroMes)) {
+            throw Object.assign(
+                createHttpError(409, this.buildMensagemBloqueioPago(isCartaoCredito)),
+                {
+                    code: "MES_SELECIONADO_PAGO",
+                    details: { isCartaoCredito, targetCompetencia: targetKey },
+                },
+            );
+        }
+
+        const mesesFuturosPagos = this.formatMesesFuturosPagos(ativosSerie, targetComp);
+        if (escopo === "THIS_AND_FUTURE" && mesesFuturosPagos.length > 0) {
+            if (!acaoFuturosPagos) {
+                throw Object.assign(
+                    createHttpError(400, "Existem meses futuros pagos. Escolha se deseja preserva-los ou exclui-los."),
+                    {
+                        code: "FUTUROS_PAGOS_REQUER_ESCOLHA",
+                        details: { mesesFuturosPagos },
+                    },
+                );
+            }
+            if (acaoFuturosPagos === "DELETE" && confirmadosSet) {
+                const temNovoPago = mesesFuturosPagos.some((m) => !confirmadosSet.has(m.competencia));
+                if (temNovoPago) {
+                    throw Object.assign(
+                        createHttpError(409, "Ha novos meses futuros pagos desde a abertura do dialogo. Confirme novamente."),
+                        {
+                            code: "FUTUROS_PAGOS_DESATUALIZADOS",
+                            details: { mesesFuturosPagos },
+                        },
+                    );
+                }
+            }
+        }
+
+        const idsParaExcluir: string[] = [];
+        const tombstonesParaCriar: TombstoneGastoInput[] = [];
+        const faturasParaRecalcular: string[] = [];
+        let promoverRaiz: ExecutarExclusaoComEscopoInput["promoverRaiz"];
+        let deslocarRaiz: ExecutarExclusaoComEscopoInput["deslocarRaiz"];
+        let atualizarDataFimSobreviventes: ExecutarExclusaoComEscopoInput["atualizarDataFimSobreviventes"];
+
+        const dataInicioSerie = (raizAtual as any).dataInicioRecorrencia
+            ? new Date((raizAtual as any).dataInicioRecorrencia)
+            : this.getCompetenciaBase(raizAtual);
+        const dataFimSerie = (raizAtual as any).dataFimRecorrencia
+            ? new Date((raizAtual as any).dataFimRecorrencia)
+            : null;
+        const vencimentoRef = (raizAtual as any).dataVencimento
+            ? new Date((raizAtual as any).dataVencimento)
+            : targetComp;
+
+        if (escopo === "THIS_ONLY") {
+            if (registroMes) {
+                const outrosAtivos = ativosSerie
+                    .filter((r: any) => r.id !== registroMes.id)
+                    .sort((a: any, b: any) =>
+                        this.getMesKey(this.getCompetenciaBase(a)).localeCompare(this.getMesKey(this.getCompetenciaBase(b))),
+                    );
+
+                if (registroMes.id === raizAtual.id) {
+                    if (outrosAtivos.length > 0) {
+                        const novaRaiz = outrosAtivos[0];
+                        promoverRaiz = {
+                            antigaRaizId: raizAtual.id,
+                            novaRaizId: novaRaiz.id,
+                            dataInicioRecorrencia: dataInicioSerie,
+                            dataFimRecorrencia: dataFimSerie,
+                        };
+                        idsParaExcluir.push(registroMes.id);
+                        if ((registroMes as any).faturaCartaoId) {
+                            faturasParaRecalcular.push((registroMes as any).faturaCartaoId);
+                        }
+                    } else {
+                        // Serie continua onde so existe a raiz: desloca a raiz para o proximo mes disponivel e grava tombstone no mes excluido
+                        const proximoMes = new Date(Date.UTC(targetComp.getUTCFullYear(), targetComp.getUTCMonth() + 1, 1));
+                        while (chavesJaExcluidas.has(this.getMesKey(proximoMes))) {
+                            proximoMes.setUTCMonth(proximoMes.getUTCMonth() + 1);
+                        }
+                        const dentroDoLimite = !dataFimSerie || proximoMes.getTime() <= this.getInicioMes(dataFimSerie).getTime();
+
+                        if (dentroDoLimite) {
+                            const novoVenc = gastoRepository.calcularDataVencimentoRecorrente(vencimentoRef, proximoMes);
+                            let novaFaturaId: string | null = null;
+                            if ((raizAtual as any).cartaoCreditoId) {
+                                const cartao = await cartaoCreditoRepository.buscarCartaoCreditoPorId((raizAtual as any).cartaoCreditoId);
+                                if (cartao) {
+                                    const fatura = await faturaCartaoRepository.buscarOuCriarFaturaPorCompetencia(cartao, novoVenc);
+                                    novaFaturaId = fatura.id;
+                                    faturasParaRecalcular.push(fatura.id);
+                                }
+                            }
+                            if ((raizAtual as any).faturaCartaoId) {
+                                faturasParaRecalcular.push((raizAtual as any).faturaCartaoId);
+                            }
+
+                            deslocarRaiz = {
+                                raizId: raizAtual.id,
+                                novaCompetencia: proximoMes,
+                                novaDataVencimento: novoVenc,
+                                novaFaturaCartaoId: novaFaturaId,
+                            };
+                            if (!chavesJaExcluidas.has(targetKey)) {
+                                tombstonesParaCriar.push({
+                                    descricao: raizAtual.descricao,
+                                    tipo: raizAtual.tipo as "receita" | "despesa",
+                                    naoCompartilhar: Boolean((raizAtual as any).naoCompartilhar),
+                                    valor: Number(raizAtual.valor),
+                                    competencia: targetComp,
+                                    dataVencimento: gastoRepository.calcularDataVencimentoRecorrente(vencimentoRef, targetComp),
+                                    observacao: raizAtual.observacao ?? null,
+                                    categoriaId: raizAtual.categoriaId,
+                                    responsavelId: raizAtual.responsavelId,
+                                    cartaoCreditoId: (raizAtual as any).cartaoCreditoId ?? null,
+                                    recorrenciaPaiId: raizAtual.id,
+                                    dataInicioRecorrencia: dataInicioSerie,
+                                    dataFimRecorrencia: dataFimSerie,
+                                });
+                            }
+                        } else {
+                            idsParaExcluir.push(registroMes.id);
+                            if ((registroMes as any).faturaCartaoId) {
+                                faturasParaRecalcular.push((registroMes as any).faturaCartaoId);
+                            }
+                        }
+                    }
+                } else {
+                    idsParaExcluir.push(registroMes.id);
+                    if ((registroMes as any).faturaCartaoId) {
+                        faturasParaRecalcular.push((registroMes as any).faturaCartaoId);
+                    }
+                }
+            } else if (!chavesJaExcluidas.has(targetKey)) {
+                tombstonesParaCriar.push({
+                    descricao: raizAtual.descricao,
+                    tipo: raizAtual.tipo as "receita" | "despesa",
+                    naoCompartilhar: Boolean((raizAtual as any).naoCompartilhar),
+                    valor: Number(raizAtual.valor),
+                    competencia: targetComp,
+                    dataVencimento: gastoRepository.calcularDataVencimentoRecorrente(vencimentoRef, targetComp),
+                    observacao: raizAtual.observacao ?? null,
+                    categoriaId: raizAtual.categoriaId,
+                    responsavelId: raizAtual.responsavelId,
+                    cartaoCreditoId: (raizAtual as any).cartaoCreditoId ?? null,
+                    recorrenciaPaiId: raizAtual.id,
+                    dataInicioRecorrencia: dataInicioSerie,
+                    dataFimRecorrencia: dataFimSerie,
+                });
+            }
+        } else if (escopo === "THIS_AND_FUTURE") {
+            const fimAnterior = this.getFimMesAnterior(targetComp);
+            const sobreviventes: any[] = [];
+
+            for (const r of ativosSerie) {
+                const key = this.getMesKey(this.getCompetenciaBase(r));
+                if (key >= targetKey) {
+                    const isFuturoPago = key > targetKey && this.isRegistroPagoNoMes(r);
+                    if (isFuturoPago && acaoFuturosPagos === "PRESERVE") {
+                        sobreviventes.push(r);
+                    } else {
+                        idsParaExcluir.push(r.id);
+                        if ((r as any).faturaCartaoId) {
+                            faturasParaRecalcular.push((r as any).faturaCartaoId);
+                        }
+                    }
+                } else {
+                    sobreviventes.push(r);
+                }
+            }
+
+            sobreviventes.sort((a: any, b: any) =>
+                this.getMesKey(this.getCompetenciaBase(a)).localeCompare(this.getMesKey(this.getCompetenciaBase(b))),
+            );
+
+            const raizSeraExcluida = idsParaExcluir.includes(raizAtual.id);
+            const seriePaiFinal = raizSeraExcluida && sobreviventes.length > 0 ? sobreviventes[0].id : raizAtual.id;
+
+            if (raizSeraExcluida && sobreviventes.length > 0) {
+                promoverRaiz = {
+                    antigaRaizId: raizAtual.id,
+                    novaRaizId: sobreviventes[0].id,
+                    dataInicioRecorrencia: dataInicioSerie,
+                    dataFimRecorrencia: fimAnterior,
+                };
+            }
+
+            if (sobreviventes.length > 0) {
+                atualizarDataFimSobreviventes = {
+                    ids: sobreviventes.map((s: any) => s.id),
+                    dataFimRecorrencia: fimAnterior,
+                };
+            }
+
+            if (!registroMes && sobreviventes.length > 0 && !chavesJaExcluidas.has(targetKey)) {
+                tombstonesParaCriar.push({
+                    descricao: raizAtual.descricao,
+                    tipo: raizAtual.tipo as "receita" | "despesa",
+                    naoCompartilhar: Boolean((raizAtual as any).naoCompartilhar),
+                    valor: Number(raizAtual.valor),
+                    competencia: targetComp,
+                    dataVencimento: gastoRepository.calcularDataVencimentoRecorrente(vencimentoRef, targetComp),
+                    observacao: raizAtual.observacao ?? null,
+                    categoriaId: raizAtual.categoriaId,
+                    responsavelId: raizAtual.responsavelId,
+                    cartaoCreditoId: (raizAtual as any).cartaoCreditoId ?? null,
+                    recorrenciaPaiId: seriePaiFinal,
+                    dataInicioRecorrencia: dataInicioSerie,
+                    dataFimRecorrencia: fimAnterior,
+                });
+            }
+        } else if (escopo === "ALL_UNPAID") {
+            const fimEncerrado = this.getFimMesAnterior(this.getInicioMes(dataInicioSerie));
+            const sobreviventes: any[] = [];
+
+            for (const r of ativosSerie) {
+                if (this.isRegistroPagoNoMes(r)) {
+                    sobreviventes.push(r);
+                } else {
+                    idsParaExcluir.push(r.id);
+                    if ((r as any).faturaCartaoId) {
+                        faturasParaRecalcular.push((r as any).faturaCartaoId);
+                    }
+                }
+            }
+
+            sobreviventes.sort((a: any, b: any) =>
+                this.getMesKey(this.getCompetenciaBase(a)).localeCompare(this.getMesKey(this.getCompetenciaBase(b))),
+            );
+
+            const raizSeraExcluida = idsParaExcluir.includes(raizAtual.id);
+            if (raizSeraExcluida && sobreviventes.length > 0) {
+                promoverRaiz = {
+                    antigaRaizId: raizAtual.id,
+                    novaRaizId: sobreviventes[0].id,
+                    dataInicioRecorrencia: dataInicioSerie,
+                    dataFimRecorrencia: fimEncerrado,
+                };
+            }
+
+            if (sobreviventes.length > 0) {
+                atualizarDataFimSobreviventes = {
+                    ids: sobreviventes.map((s: any) => s.id),
+                    dataFimRecorrencia: fimEncerrado,
+                };
+            }
+        }
+
+        await gastoRepository.executarExclusaoComEscopoTransacional({
+            idsParaExcluir,
+            tombstonesParaCriar,
+            promoverRaiz,
+            deslocarRaiz,
+            atualizarDataFimSobreviventes,
+            faturasParaRecalcular,
+        });
+
+        return {
+            message: "Gasto recorrente excluido com sucesso.",
+            escopoExclusao: escopo,
+            targetCompetencia: targetKey,
+        };
+    }
+
+    async deletarGasto(id: string, userId: string, opcoes?: iDeletarGastoOpcoes) {
+        if (opcoes && opcoes.escopoExclusao !== undefined) {
+            return await this.deletarGastoRecorrenteComEscopo(id, userId, opcoes);
+        }
+
         if (id.startsWith("virtual-")) {
             const parts = id.split("-");
             const recorrenciaId = parts.slice(1, 6).join("-");
