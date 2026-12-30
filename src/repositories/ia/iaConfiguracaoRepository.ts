@@ -39,17 +39,13 @@ export class PrismaIaConfiguracaoRepository implements IaConfiguracaoRepositoryP
         if (userConfig) return userConfig;
       }
 
-      // Buscar configuração configurada por usuário com perfil ADMIN
+      // Buscar apenas configuracao global definida por usuario com perfil ADMIN (sem fallback para usuario comum)
       const adminConfig = await this.prisma.iaConfiguracao.findFirst({
-        where: { usuario: { perfil: 'ADMIN' } },
-        orderBy: { updatedAt: 'desc' },
+        where: { usuario: { perfil: "ADMIN" } },
+        orderBy: { updatedAt: "desc" },
       });
-      if (adminConfig) return adminConfig;
 
-      // Fallback para qualquer configuração existente
-      return await this.prisma.iaConfiguracao.findFirst({
-        orderBy: { updatedAt: 'desc' },
-      });
+      return adminConfig ?? null;
     } catch (error) {
       throw createRepositoryError(error, "Nao foi possivel buscar a configuracao ativa de IA.");
     }

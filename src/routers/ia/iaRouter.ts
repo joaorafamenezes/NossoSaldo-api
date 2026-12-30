@@ -1,5 +1,5 @@
 import { Router } from "express";
-import validarToken from "../middlewares/loginMiddleware";
+import validarToken, { requireAdmin } from "../middlewares/loginMiddleware";
 import { validateUser } from "../middlewares/usuarioMiddleware";
 import { consultarIaSchema } from "../../schemas/ia/consultarIaSchema";
 import { configurarIaSchema } from "../../schemas/ia/configurarIaSchema";
@@ -13,11 +13,12 @@ iaRouter.get("/ia/configuracao", validarToken, (req, res, next) => iaController.
 iaRouter.put(
   "/ia/configuracao",
   validarToken,
+  requireAdmin,
   validateUser(configurarIaSchema),
   (req, res, next) => iaController.configurar(req, res, next),
 );
 
-iaRouter.delete("/ia/configuracao", validarToken, (req, res, next) => iaController.remover(req, res, next));
+iaRouter.delete("/ia/configuracao", validarToken, requireAdmin, (req, res, next) => iaController.remover(req, res, next));
 
 iaRouter.get("/ia/consultas/historico", validarToken, (req, res, next) => iaController.historico(req, res, next));
 

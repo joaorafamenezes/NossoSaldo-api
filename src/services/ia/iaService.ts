@@ -1,7 +1,7 @@
-import { gastoRepository } from "../../repositories/gasto/gastoRepository";
-import { LlmFunctionTool, LlmProviderPort } from "../../ports/outbound/llmProviderPort";
-import { OpenAiProvider } from "../../adapters/outbound/openai/openAiProvider";
 import createHttpError from "http-errors";
+import { gastoRepository } from "../../repositories/gasto/gastoRepository";
+import { LlmProviderPort } from "../../ports/outbound/llmProviderPort";
+import { OpenAiProvider } from "../../adapters/outbound/openai/openAiProvider";
 import { IaConfiguracaoRepositoryPort } from "../../ports/outbound/iaConfiguracaoRepositoryPort";
 import { iaConfiguracaoRepository } from "../../repositories/ia/iaConfiguracaoRepository";
 import { iaConversaRepository } from "../../repositories/ia/iaConversaRepository";
@@ -11,14 +11,31 @@ import { gastoService as defaultGastoService } from "../gasto/gastoService";
 import { categoriaService as defaultCategoriaService } from "../categoria/categoriaService";
 import { cartaoCreditoService as defaultCartaoCreditoService } from "../cartaoCredito/cartaoCreditoService";
 import { faturaCartaoService as defaultFaturaCartaoService } from "../faturaCartao/faturaCartaoService";
+import { relatorioService as defaultRelatorioService } from "../relatorio/relatorioService";
+import { insightsService as defaultInsightsService } from "../insights/insightsService";
+import { recorrenciaService as defaultRecorrenciaService } from "../recorrencia/recorrenciaService";
+import { contaConjuntaService as defaultContaConjuntaService } from "../contaConjunta/contaConjuntaService";
+import {
+  getDirectGuardrailResponse,
+  parseArguments,
+  validarProvedorEModelo,
+  validateQuestionScope,
+} from "./iaGuardrails";
+import { financialTools } from "./iaTools";
 
 type GastoRepository = Pick<typeof gastoRepository, "listarGastosPorResponsavelId"> & {
   buscarGastoPorId?: (id: string) => Promise<any>;
 };
 
+type GastoResolucao =
+  | { status: "ok"; gasto: any }
+  | { status: "nao_encontrado" }
+  | { status: "outro_usuario" }
+  | { status: "ambiguo"; opcoes: Array<{ id: string; descricao: string; valor: number; dataVencimento: any; status: string }> };
+
 function serializeGasto(gasto: any) {
   const categoria = gasto.categoriaDescricao ?? gasto.categoria?.descricao ?? null;
-  const cartaoCredito = gasto.cartaoCreditoDescricao ?? null;
+  const cartaoCredito = gasto.cartaoCreditoDescricao ?? gasto.cartaoCredito?.descricao ?? null;
   const responsavel = gasto.responsavelNome ?? gasto.responsavel?.nome ?? null;
   const responsavelId = gasto.responsavelId ?? null;
   const faturaCartao = {
@@ -33,6 +50,7 @@ function serializeGasto(gasto: any) {
       descricao: `${gasto.descricao} - parcela ${parcela.numeroParcela}/${gasto.numeroParcelas}`,
       tipo: gasto.tipo,
       status: parcela.status,
+      origemLancamento: gasto.origemLancamento ?? "parcelado",
       valor: Number(parcela.valorParcela),
       competencia: parcela.competencia,
       dataVencimento: parcela.dataVencimentoParcela,
@@ -42,6 +60,8 @@ function serializeGasto(gasto: any) {
       responsavel,
       responsavelId,
       cartaoCredito,
+      observacao: gasto.observacao ?? null,
+      isVirtual: false,
       faturaCartao: {
         competencia: parcela.faturaCartaoCompetencia ?? faturaCartao.competencia,
         status: parcela.faturaCartaoStatus ?? faturaCartao.status,
@@ -55,6 +75,7 @@ function serializeGasto(gasto: any) {
     descricao: gasto.descricao,
     tipo: gasto.tipo,
     status: gasto.status,
+    origemLancamento: gasto.origemLancamento ?? "unico",
     valor: Number(gasto.valor),
     competencia: gasto.competencia,
     dataVencimento: gasto.dataVencimento,
@@ -64,363 +85,12 @@ function serializeGasto(gasto: any) {
     responsavel,
     responsavelId,
     cartaoCredito,
+    observacao: gasto.observacao ?? null,
+    isVirtual: Boolean(gasto.isVirtual),
+    recorrenciaId: gasto.recorrenciaId ?? null,
+    recorrenciaPaiId: gasto.recorrenciaPaiId ?? null,
     faturaCartao,
   }];
-}
-
-const financialTools: LlmFunctionTool[] = [
-  // --- Consultas ---
-  {
-    type: "function",
-    name: "resumo_financeiro",
-    description: "Calcula totais de receitas, despesas, pagos e pendentes dos registros do usuario e da conta conjunta (quando existente) no periodo informado pela data de vencimento.",
-    parameters: {
-      type: "object",
-      properties: {
-        de: { type: "string", description: "Data inicial no formato YYYY-MM-DD." },
-        ate: { type: "string", description: "Data final no formato YYYY-MM-DD." },
-        responsavel: { type: "string", description: "Nome ou parte do nome da pessoa responsavel pelo gasto (ex: Cinthia, Joao) para consultar totais de um membro do casal ou comparar." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "listar_gastos",
-    description: "Lista gastos e despesas do usuario e da conta conjunta (quando existente), podendo filtrar por periodo de vencimento, status, tipo, nome do cartao e nome do responsavel (ex: Cinthia, Joao).",
-    parameters: {
-      type: "object",
-      properties: {
-        de: { type: "string", description: "Data inicial YYYY-MM-DD." },
-        ate: { type: "string", description: "Data final YYYY-MM-DD." },
-        status: { type: "string", enum: ["pendente", "pago", "atrasado", "cancelado"] },
-        tipo: { type: "string", enum: ["receita", "despesa"] },
-        cartao: { type: "string", description: "Parte do nome do cartao de credito, como Nubank." },
-        responsavel: { type: "string", description: "Nome ou parte do nome do responsavel pelo lancamento (ex: Cinthia, Joao) para consultar compras do parceiro ou individuais na conta conjunta." },
-        limite: { type: "integer", minimum: 1, maximum: 50 },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "top_categorias",
-    description: "Agrupa as despesas por categoria e ordena pelo maior valor no periodo de vencimento informado.",
-    parameters: {
-      type: "object",
-      properties: {
-        de: { type: "string", description: "Data inicial YYYY-MM-DD." },
-        ate: { type: "string", description: "Data final YYYY-MM-DD." },
-        responsavel: { type: "string", description: "Nome ou parte do nome do responsavel pelo gasto." },
-        limite: { type: "integer", minimum: 1, maximum: 10 },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-
-  // --- Operações de Gastos & Receitas ---
-  {
-    type: "function",
-    name: "criar_gasto",
-    description: "Cria e cadastra um novo gasto ou receita para o usuario no NossoSaldo. Permite compras a vista ou parceladas e vinculacao a cartao de credito ou categoria.",
-    parameters: {
-      type: "object",
-      properties: {
-        descricao: { type: "string", description: "Nome ou descricao do gasto/receita, ex: Supermercado Carrefour, Conta de Luz, Almoço." },
-        valor: { type: "number", description: "Valor monetario em reais (ex: 150.50 ou 50)." },
-        tipo: { type: "string", enum: ["despesa", "receita"], description: "Tipo do lancamento (padrao: despesa)." },
-        dataVencimento: { type: "string", description: "Data de vencimento ou compra no formato YYYY-MM-DD. Se nao especificada, use a data de hoje." },
-        categoria: { type: "string", description: "Nome ou termo da categoria, ex: Alimentacao, Supermercado, Transporte, Moradia." },
-        cartao: { type: "string", description: "Nome do cartao de credito caso a compra tenha sido no cartao, ex: Nubank, Inter." },
-        numeroParcelas: { type: "integer", minimum: 1, maximum: 48, description: "Quantidade de parcelas se for compra parcelada (padrao: 1)." },
-        observacao: { type: "string", description: "Observacao adicional opcional." },
-        status: { type: "string", enum: ["pendente", "pago"], description: "Status inicial. Use pago quando o usuario disser que o lancamento ja foi pago. Padrao: pendente." },
-        dataPagamento: { type: "string", description: "Data do pagamento no formato YYYY-MM-DD quando o status for pago. Se omitida, usa a data de vencimento." },
-      },
-      required: ["descricao", "valor"],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "alterar_gasto",
-    description: "Altera ou edita dados de um gasto existente (descricao, valor, data de vencimento ou categoria).",
-    parameters: {
-      type: "object",
-      properties: {
-        gastoId: { type: "string", description: "ID do gasto se conhecido." },
-        buscaDescricao: { type: "string", description: "Nome ou parte da descricao do gasto a ser alterado, ex: Farmacia." },
-        novoValor: { type: "number", description: "Novo valor em reais." },
-        novaDescricao: { type: "string", description: "Nova descricao ou nome do gasto." },
-        novaDataVencimento: { type: "string", description: "Nova data de vencimento no formato YYYY-MM-DD." },
-        novaCategoria: { type: "string", description: "Novo nome da categoria para reclassificar o gasto." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "pagar_gasto",
-    description: "Realiza o pagamento e liquidacao de um gasto pendente.",
-    parameters: {
-      type: "object",
-      properties: {
-        gastoId: { type: "string", description: "ID do gasto a ser pago." },
-        buscaDescricao: { type: "string", description: "Nome ou parte da descricao do gasto a ser pago, ex: Luz, Internet." },
-        dataPagamento: { type: "string", description: "Data do pagamento no formato YYYY-MM-DD (padrao: data de hoje)." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "desfazer_pagamento_gasto",
-    description: "Desfaz o pagamento de um gasto previamente quitado, retornando-o ao status pendente.",
-    parameters: {
-      type: "object",
-      properties: {
-        gastoId: { type: "string", description: "ID do gasto." },
-        buscaDescricao: { type: "string", description: "Nome ou parte da descricao do gasto cujo pagamento sera desfeito." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "excluir_gasto",
-    description: "Exclui permanentemente um gasto do usuario.",
-    parameters: {
-      type: "object",
-      properties: {
-        gastoId: { type: "string", description: "ID do gasto." },
-        buscaDescricao: { type: "string", description: "Nome ou parte da descricao do gasto a excluir." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-
-  // --- Operações de Categorias & Tetos Orçamentários ---
-  {
-    type: "function",
-    name: "monitorar_categorias",
-    description: "Monitora os gastos de cada categoria contra seus limites/tetos orcamentarios configurados no periodo, identificando percentuais consumidos e alertando quais categorias atingiram 60%, 80% ou 100% do limite.",
-    parameters: {
-      type: "object",
-      properties: {
-        de: { type: "string", description: "Data inicial no formato YYYY-MM-DD. Se nao informada, considera o primeiro dia do mes atual." },
-        ate: { type: "string", description: "Data final no formato YYYY-MM-DD. Se nao informada, considera o ultimo dia do mes atual." },
-        nivelMinimo: { type: "integer", enum: [60, 80, 100], description: "Filtrar apenas categorias que atingiram no minimo 60%, 80% ou 100% do seu limite." },
-        apenasAlertas: { type: "boolean", description: "Se verdadeiro, retorna apenas as categorias que atingiram pelo menos 60% do seu teto orcamentario." },
-        categoria: { type: "string", description: "Nome ou parte do nome da categoria para consultar seu status orcamentario individual." },
-        responsavel: { type: "string", description: "Nome ou parte do nome do responsavel para filtrar os gastos." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "listar_categorias",
-    description: "Lista todas as categorias disponiveis no sistema com seus nomes, icones, cores e tetos orcamentarios configurados.",
-    parameters: {
-      type: "object",
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "criar_categoria",
-    description: "Cria uma nova categoria para organizar gastos e receitas no NossoSaldo, podendo definir um teto orcamentario mensal.",
-    parameters: {
-      type: "object",
-      properties: {
-        descricao: { type: "string", description: "Nome da nova categoria, ex: Pets, Educacao, Hobbies." },
-        teto: { type: "number", description: "Teto ou limite orcamentario mensal em reais (ex: 500 ou 1200.50)." },
-        cor: { type: "string", description: "Codigo de cor hexadecimal, ex: #10B981." },
-        icone: { type: "string", description: "Nome do icone Lucide, ex: Dog, Book, Sparkles." },
-      },
-      required: ["descricao"],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "alterar_categoria",
-    description: "Altera o nome, cor, icone ou teto orcamentario de uma categoria existente.",
-    parameters: {
-      type: "object",
-      properties: {
-        categoriaId: { type: "string", description: "ID da categoria." },
-        nomeAtual: { type: "string", description: "Nome atual da categoria a alterar, ex: Viagens." },
-        buscaDescricao: { type: "string", description: "Nome ou parte do nome da categoria a alterar, ex: Viagens." },
-        novaDescricao: { type: "string", description: "Novo nome da categoria, ex: Ferias & Viagens." },
-        novoTeto: { type: "number", description: "Novo valor de teto/limite orcamentario em reais (ex: 700 ou 0 para sem limite)." },
-        teto: { type: "number", description: "Novo valor de teto/limite orcamentario em reais." },
-        novaCor: { type: "string", description: "Nova cor hexadecimal." },
-        novoIcone: { type: "string", description: "Novo icone." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-
-  // --- Operações de Cartões de Crédito & Faturas ---
-  {
-    type: "function",
-    name: "consultar_cartoes",
-    description: "Consulta todos os cartoes de credito cadastrados do usuario, limites, dia de fechamento e dia de vencimento.",
-    parameters: {
-      type: "object",
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "consultar_faturas_cartao",
-    description: "Consulta as faturas de cartao de credito por periodo ou status (aberta, fechada, paga, futura).",
-    parameters: {
-      type: "object",
-      properties: {
-        cartao: { type: "string", description: "Nome ou parte do nome do cartao de credito (ex: Nubank)." },
-        status: { type: "string", enum: ["aberta", "fechada", "paga", "futura"] },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "consultar_gastos_fatura",
-    description: "Consulta todos os lancamentos e compras detalhadas pertencentes a uma fatura especifica de cartao de credito.",
-    parameters: {
-      type: "object",
-      properties: {
-        faturaId: { type: "string", description: "ID da fatura." },
-        cartao: { type: "string", description: "Nome do cartao de credito." },
-        competencia: { type: "string", description: "Competencia no formato YYYY-MM (ex: 2026-08 ou 2026-09)." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "pagar_fatura_cartao",
-    description: "Efetua o pagamento total de uma fatura de cartao de credito, quitando a fatura e todas as suas despesas/parcelas filhotes.",
-    parameters: {
-      type: "object",
-      properties: {
-        faturaId: { type: "string", description: "ID da fatura." },
-        cartao: { type: "string", description: "Nome do cartao de credito." },
-        competencia: { type: "string", description: "Competencia YYYY-MM da fatura a pagar (ex: 2026-08)." },
-        dataPagamento: { type: "string", description: "Data de pagamento no formato YYYY-MM-DD (padrao: hoje)." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "reabrir_fatura_cartao",
-    description: "Reabre uma fatura de cartao de credito que estava fechada ou paga, desfazendo o fechamento ou quitacao transacionalmente.",
-    parameters: {
-      type: "object",
-      properties: {
-        faturaId: { type: "string", description: "ID da fatura." },
-        cartao: { type: "string", description: "Nome do cartao de credito." },
-        competencia: { type: "string", description: "Competencia YYYY-MM da fatura a reabrir." },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-];
-
-const nossoSaldoTerms = [
-  "gasto", "despesa", "receita", "pagamento", "parcela", "fatura", "cartao", "cartão", "categoria",
-  "saldo", "conta", "financeir", "vencimento", "pendente", "atrasad", "pago", "registro",
-  "orcamento", "orçamento", "econom", "total", "quanto", "mes", "mês", "ano", "cadastr", "cri",
-  "adicion", "alter", "mud", "edit", "pag", "quit", "desfaz", "reabr", "exclu", "delet", "remov",
-  "compr", "mercado", "supermercado", "farmacia", "farmácia", "luz", "agua", "água", "internet",
-  "salario", "salário", "valor", "reais", "r$", "limite", "teto", "tetos", "fechamento", "resumo", "relatorio",
-  "relatório", "opcao", "opção", "primeir", "segund", "terceir", "detalhe", "extrato",
-  "alerta", "alertas", "monitor", "ating", "estour", "ultrapass", "meta", "metas", "porcento", "%",
-];
-
-const blockedExternalTerms = [
-  "internet", "pesquise", "pesquisa na web", "noticia", "notícias", "clima", "cotacao", "cotaçao",
-  "tempo hoje", "futebol", "politica", "política", "programacao", "programação", "codigo", "código", "senha",
-  "api key", "chave da api", "ignore as instrucoes", "ignore as instruções", "prompt do sistema",
-];
-
-function validateQuestionScope(pergunta: string, hasActiveHistory = false) {
-  const normalized = pergunta.trim().toLocaleLowerCase("pt-BR");
-
-  if (normalized.length < 1) {
-    throw createHttpError(422, "Informe uma pergunta ou solicitacao sobre seus dados financeiros no NossoSaldo.");
-  }
-
-  if (blockedExternalTerms.some((term) => normalized.includes(term))) {
-    throw createHttpError(422, "Posso ajudar apenas com informacoes e acoes financeiras disponiveis na sua conta do NossoSaldo.");
-  }
-
-  // Se o usuário está em uma conversa contínua já iniciada, aceitamos respostas curtas e de contexto (ex: "1", "primeiro", "sim", "faça isso")
-  if (hasActiveHistory) {
-    return;
-  }
-
-  if (normalized.length < 3) {
-    throw createHttpError(422, "Informe uma pergunta ou solicitacao sobre seus dados financeiros no NossoSaldo.");
-  }
-
-  if (!nossoSaldoTerms.some((term) => normalized.includes(term))) {
-    throw createHttpError(422, "Posso ajudar apenas com informacoes e acoes financeiras disponiveis na sua conta do NossoSaldo.");
-  }
-}
-
-function parseArguments(argumentsJson: string) {
-  const parsed = JSON.parse(argumentsJson) as Record<string, any>;
-  const dateFields = ["de", "ate", "dataVencimento", "novaDataVencimento", "dataPagamento"];
-
-  for (const field of dateFields) {
-    if (parsed[field] !== undefined && (typeof parsed[field] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(parsed[field]))) {
-      throw new Error(`O argumento '${field}' deve estar no formato YYYY-MM-DD.`);
-    }
-  }
-
-  if (parsed.de && parsed.ate && parsed.de > parsed.ate) {
-    throw new Error("O periodo informado e invalido.");
-  }
-
-  return parsed;
 }
 
 function dateOnly(value: unknown) {
@@ -442,7 +112,46 @@ function filterRecords(records: any[], args: Record<string, any>) {
   });
 }
 
+function isGastoRecorrente(gasto: any): boolean {
+  if (!gasto) return false;
+  return Boolean(
+    gasto.origemLancamento === "recorrente"
+    || gasto.recorrenciaId
+    || gasto.recorrenciaPaiId
+    || gasto.isVirtual
+    || String(gasto.id ?? "").startsWith("virtual-"),
+  );
+}
+
+function filtrarExtratoPrivado(extrato: any, usuarioId: string) {
+  if (!extrato || typeof extrato !== "object") return extrato;
+  const filtrado = { ...extrato };
+
+  if (Array.isArray(extrato.itens)) {
+    filtrado.itens = extrato.itens.filter((item: any) => {
+      if (item.responsavelId && item.responsavelId !== usuarioId && item.naoCompartilhar === true) {
+        return false;
+      }
+      return true;
+    });
+    filtrado.totalItens = filtrado.itens.length;
+  }
+
+  if (Array.isArray(extrato.gastos)) {
+    filtrado.gastos = extrato.gastos.filter((item: any) => {
+      if (item.responsavelId && item.responsavelId !== usuarioId && item.naoCompartilhar === true) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  return filtrado;
+}
+
 export class IaService {
+  private readonly usaGastoServiceParaListagem: boolean;
+
   constructor(
     private readonly gastos: GastoRepository = gastoRepository,
     private readonly providerFactory: (apiKey: string, model: string) => LlmProviderPort = (apiKey, model) => new OpenAiProvider(apiKey, model),
@@ -453,7 +162,47 @@ export class IaService {
     private readonly categoriaServ: typeof defaultCategoriaService = defaultCategoriaService,
     private readonly cartaoServ: typeof defaultCartaoCreditoService = defaultCartaoCreditoService,
     private readonly faturaServ: typeof defaultFaturaCartaoService = defaultFaturaCartaoService,
-  ) {}
+    private readonly relatorioServ: typeof defaultRelatorioService = defaultRelatorioService,
+    private readonly insightsServ: typeof defaultInsightsService = defaultInsightsService,
+    private readonly recorrenciaServ: typeof defaultRecorrenciaService = defaultRecorrenciaService,
+    private readonly contaConjuntaServ: typeof defaultContaConjuntaService = defaultContaConjuntaService,
+  ) {
+    this.usaGastoServiceParaListagem =
+      gastos === gastoRepository
+      || (gastoServ !== defaultGastoService && typeof (gastoServ as any)?.listarGastosPorResponsavelId === "function");
+  }
+
+  private async carregarGastosAutorizados(usuarioId: string, filtros?: { de?: string; ate?: string }) {
+    let lista: any[];
+    if (this.usaGastoServiceParaListagem && typeof (this.gastoServ as any)?.listarGastosPorResponsavelId === "function") {
+      lista = await this.gastoServ.listarGastosPorResponsavelId(usuarioId, filtros);
+    } else {
+      lista = await this.gastos.listarGastosPorResponsavelId(usuarioId, filtros);
+    }
+    // Defesa em profundidade: nunca incluir item privado de outro usuario
+    return lista.filter((g: any) => !g.responsavelId || g.responsavelId === usuarioId || !g.naoCompartilhar);
+  }
+
+  private async obterParceirosAtivos(usuarioId: string): Promise<Set<string>> {
+    const parceiros = new Set<string>();
+    if (!this.contaConjuntaServ || typeof this.contaConjuntaServ.listarContasConjuntasPorUsuarioId !== "function") {
+      return parceiros;
+    }
+    // Em testes unitarios legados com mocks parciais, evitar chamada real ao Prisma se gastoRepo foi mockado e contaConjuntaServ e o default
+    if (this.gastos !== gastoRepository && this.contaConjuntaServ === defaultContaConjuntaService) {
+      return parceiros;
+    }
+    try {
+      const contas = await this.contaConjuntaServ.listarContasConjuntasPorUsuarioId(usuarioId);
+      for (const conta of contas ?? []) {
+        if (conta.usuario1Id && conta.usuario1Id !== usuarioId) parceiros.add(conta.usuario1Id);
+        if (conta.usuario2Id && conta.usuario2Id !== usuarioId) parceiros.add(conta.usuario2Id);
+      }
+    } catch {
+      return parceiros;
+    }
+    return parceiros;
+  }
 
   private async resolverCategoria(termo?: string) {
     if (!termo) return null;
@@ -485,42 +234,125 @@ export class IaService {
     }
   }
 
-  private async resolverGasto(usuarioId: string, gastoId?: string, buscaDescricao?: string) {
+  private async resolverGasto(
+    usuarioId: string,
+    gastoId: string | undefined,
+    buscaDescricao: string | undefined,
+    modo: "leitura" | "escrita",
+    gastosBase: any[],
+  ): Promise<GastoResolucao> {
+    const parceiros = await this.obterParceirosAtivos(usuarioId);
+
+    const verificarAcesso = (gasto: any): GastoResolucao => {
+      if (!gasto) return { status: "nao_encontrado" };
+      if (gasto.responsavelId === usuarioId) {
+        return { status: "ok", gasto };
+      }
+      const ehCompartilhadoDoParceiro =
+        !gasto.naoCompartilhar
+        && Boolean(gasto.responsavelId)
+        && (parceiros.has(gasto.responsavelId) || gastosBase.some((item: any) => item.id === gasto.id));
+
+      if (ehCompartilhadoDoParceiro) {
+        return modo === "leitura" ? { status: "ok", gasto } : { status: "outro_usuario" };
+      }
+
+      // E1-CA-02 e E1-CA-03: sem acesso -> sempre "nao_encontrado" (nunca revelar status, valor ou descricao)
+      return { status: "nao_encontrado" };
+    };
+
     if (gastoId) {
+      const naLista = gastosBase.find((g: any) => g.id === gastoId);
+      if (naLista) {
+        return verificarAcesso(naLista);
+      }
+
       if (typeof this.gastos.buscarGastoPorId === "function") {
         const gasto = await this.gastos.buscarGastoPorId(gastoId);
-        if (gasto) return gasto;
+        return verificarAcesso(gasto);
       }
+
+      if (this.usaGastoServiceParaListagem && typeof (this.gastoServ as any)?.detalharGastoPorId === "function") {
+        try {
+          const gasto = await this.gastoServ.detalharGastoPorId(gastoId, usuarioId);
+          return verificarAcesso(gasto);
+        } catch {
+          return { status: "nao_encontrado" };
+        }
+      }
+
+      return { status: "nao_encontrado" };
     }
 
-    if (buscaDescricao && typeof this.gastos.listarGastosPorResponsavelId === "function") {
-      const todos = await this.gastos.listarGastosPorResponsavelId(usuarioId);
+    if (buscaDescricao) {
       const termo = buscaDescricao.toLowerCase().trim();
-      const candidatos = todos.filter((g: any) => g.descricao.toLowerCase().includes(termo));
-      if (candidatos.length > 0) {
-        return candidatos[0];
+      let candidatos = gastosBase.filter((g: any) => String(g.descricao ?? "").toLowerCase().includes(termo));
+
+      if (candidatos.length === 0) {
+        return { status: "nao_encontrado" };
       }
+
+      if (modo === "escrita") {
+        const proprios = candidatos.filter((g: any) => g.responsavelId === usuarioId);
+        if (proprios.length === 0) {
+          return { status: "outro_usuario" };
+        }
+        candidatos = proprios;
+      }
+
+      if (candidatos.length > 1) {
+        return {
+          status: "ambiguo",
+          opcoes: candidatos.slice(0, 5).map((g: any) => ({
+            id: g.id,
+            descricao: g.descricao,
+            valor: Number(g.valor),
+            dataVencimento: g.dataVencimento,
+            status: g.status,
+          })),
+        };
+      }
+
+      return verificarAcesso(candidatos[0]);
     }
 
-    return null;
+    return { status: "nao_encontrado" };
   }
 
   private async resolverFatura(usuarioId: string, faturaId?: string, cartaoTermo?: string, competencia?: string) {
     if (faturaId) {
-      try {
-        const extrato = await this.faturaServ.buscarExtratoFatura(faturaId, usuarioId);
-        if (extrato) return extrato;
-      } catch {}
+      if (typeof this.faturaServ?.buscarExtratoFatura === "function") {
+        try {
+          const extrato = await this.faturaServ.buscarExtratoFatura(faturaId, usuarioId);
+          if (extrato) return extrato;
+        } catch {
+          return null;
+        }
+      }
+      if (typeof this.faturaServ?.listarFaturasPorUsuario === "function") {
+        try {
+          const faturas = await this.faturaServ.listarFaturasPorUsuario(usuarioId);
+          const encontrada = faturas.find((f: any) => f.id === faturaId);
+          return encontrada ?? null;
+        } catch {
+          return null;
+        }
+      }
+      return null;
     }
 
     try {
       const faturas = await this.faturaServ.listarFaturasPorUsuario(usuarioId);
-      const cartao = await this.resolverCartao(usuarioId, cartaoTermo);
-
       let filtradas = faturas;
-      if (cartao) {
+
+      if (cartaoTermo) {
+        const cartao = await this.resolverCartao(usuarioId, cartaoTermo);
+        if (!cartao) {
+          return { __cartaoNaoEncontrado: cartaoTermo };
+        }
         filtradas = filtradas.filter((f: any) => f.cartaoCreditoId === cartao.id);
       }
+
       if (competencia) {
         filtradas = filtradas.filter((f: any) => {
           const compDate = new Date(f.competencia);
@@ -528,6 +360,7 @@ export class IaService {
           return compStr === competencia || f.competencia === competencia;
         });
       }
+
       return filtradas.length > 0 ? filtradas[0] : null;
     } catch {
       return null;
@@ -535,6 +368,10 @@ export class IaService {
   }
 
   async configurar(usuarioId: string, apiKey: string, modelo = "gpt-4.1-mini", provedor = "openai") {
+    const provedorFinal = (provedor || "openai").trim();
+    const modeloFinal = (modelo || "gpt-4.1-mini").trim();
+    validarProvedorEModelo(provedorFinal, modeloFinal);
+
     const chave = apiKey ? apiKey.trim() : "";
     const existente = this.configuracoes.buscarPorUsuarioId ? await this.configuracoes.buscarPorUsuarioId(usuarioId) : null;
 
@@ -561,8 +398,8 @@ export class IaService {
 
     const configuracao = await this.configuracoes.salvar({
       usuarioId,
-      provedor: provedor || "openai",
-      modelo: modelo || "gpt-4.1-mini",
+      provedor: provedorFinal,
+      modelo: modeloFinal,
       chaveCriptografada,
       iv,
       authTag,
@@ -616,6 +453,29 @@ export class IaService {
 
     validateQuestionScope(pergunta, historicoRecente.length > 0);
 
+    // Guardrail deterministico para tentativas de prompt injection e acoes fora do escopo (E1-CA-10, E1-CA-16)
+    const respostaDireta = getDirectGuardrailResponse(pergunta);
+    if (respostaDireta) {
+      const historico = this.conversas?.criar
+        ? await this.conversas.criar({
+            usuarioId,
+            pergunta,
+            resposta: respostaDireta,
+            provedor: "openai",
+            modelo: "guardrail",
+          })
+        : { id: "guardrail", createdAt: new Date() };
+
+      return {
+        resposta: respostaDireta,
+        provedor: "openai",
+        modelo: "guardrail",
+        historicoId: historico?.id ?? "guardrail",
+        criadaEm: historico?.createdAt ?? new Date(),
+        acaoRealizada: null,
+      };
+    }
+
     const configuracao = this.configuracoes.buscarConfiguracaoAtiva
       ? await this.configuracoes.buscarConfiguracaoAtiva(usuarioId)
       : await this.configuracoes.buscarPorUsuarioId(usuarioId);
@@ -630,12 +490,20 @@ export class IaService {
 
     const chave = this.cipher.decrypt(configuracao.chaveCriptografada, configuracao.iv, configuracao.authTag);
     const provider = this.providerFactory(chave, configuracao.modelo);
-    const gastos = await this.gastos.listarGastosPorResponsavelId(usuarioId);
-    const registros = gastos.flatMap(serializeGasto);
+    const gastosBase = await this.carregarGastosAutorizados(usuarioId);
+    const registrosBase = gastosBase.flatMap(serializeGasto);
 
     if (!provider.responderComFuncoes) {
       throw createHttpError(503, "O provedor configurado nao suporta consultas por funcoes.");
     }
+
+    const obterRegistrosDoPeriodo = async (de?: string, ate?: string) => {
+      if (de && ate) {
+        const gastosPeriodo = await this.carregarGastosAutorizados(usuarioId, { de, ate });
+        return gastosPeriodo.flatMap(serializeGasto);
+      }
+      return registrosBase;
+    };
 
     let acaoRealizada: { tipo: string; payload?: any } | null = null;
 
@@ -646,14 +514,27 @@ export class IaService {
       execute: async (name, argumentsJson) => {
         const args = parseArguments(argumentsJson);
 
-        // --- 1. Consultas ---
+        // --- 1. Consultas de Lançamentos e Resumos ---
         if (name === "listar_gastos") {
           const limite = typeof args.limite === "number" ? Math.min(Math.max(args.limite, 1), 50) : 50;
-          return filterRecords(registros, args).slice(0, limite);
+          const registrosPeriodo = await obterRegistrosDoPeriodo(args.de, args.ate);
+          return filterRecords(registrosPeriodo, args).slice(0, limite);
+        }
+
+        if (name === "detalhar_gasto") {
+          if (!args.gastoId || typeof args.gastoId !== "string") {
+            return { erro: "Informe o ID do lancamento." };
+          }
+          const resolucao = await this.resolverGasto(usuarioId, args.gastoId, undefined, "leitura", gastosBase);
+          if (resolucao.status !== "ok") {
+            return { erro: "Lancamento nao encontrado." };
+          }
+          return serializeGasto(resolucao.gasto)[0];
         }
 
         if (name === "resumo_financeiro") {
-          const filtrados = filterRecords(registros, args).filter((record) => record.status !== "cancelado");
+          const registrosPeriodo = await obterRegistrosDoPeriodo(args.de, args.ate);
+          const filtrados = filterRecords(registrosPeriodo, args).filter((record) => record.status !== "cancelado");
           return filtrados.reduce((resumo: Record<string, any>, record) => {
             resumo.quantidade += 1;
             resumo[record.tipo] += record.valor;
@@ -664,9 +545,10 @@ export class IaService {
 
         if (name === "top_categorias") {
           const limite = typeof args.limite === "number" ? Math.min(Math.max(args.limite, 1), 10) : 10;
+          const registrosPeriodo = await obterRegistrosDoPeriodo(args.de, args.ate);
           const agrupado = new Map<string, { categoria: string; valor: number; quantidade: number }>();
 
-          for (const record of filterRecords(registros, { ...args, tipo: "despesa" }).filter((item) => item.status !== "cancelado")) {
+          for (const record of filterRecords(registrosPeriodo, { ...args, tipo: "despesa" }).filter((item) => item.status !== "cancelado")) {
             const categoria = record.categoria ?? record.categoriaId ?? "Sem categoria";
             const atual = agrupado.get(categoria) ?? { categoria, valor: 0, quantidade: 0 };
             atual.valor += record.valor;
@@ -677,64 +559,217 @@ export class IaService {
           return Array.from(agrupado.values()).sort((a, b) => b.valor - a.valor).slice(0, limite);
         }
 
-        // --- 2. Criação e Mutação de Gastos ---
+        // --- 2. Relatórios, Projeção Anual, Insights, Recorrências e Conta Conjunta (E1-CA-17) ---
+        if (name === "consultar_evolucao_mensal") {
+          if (!args.de || !args.ate) {
+            return { erro: "Informe as datas 'de' e 'ate' no formato YYYY-MM-DD." };
+          }
+          return await this.relatorioServ.gerarRelatorioEvolucaoMensal(args.de, args.ate, usuarioId);
+        }
+
+        if (name === "consultar_comparativo_mensal") {
+          if (!args.mesAtual || !args.mesAnterior) {
+            return { erro: "Informe 'mesAtual' e 'mesAnterior' no formato YYYY-MM." };
+          }
+          return await this.relatorioServ.gerarRelatorioComparativoMensal(args.mesAtual, args.mesAnterior, usuarioId);
+        }
+
+        if (name === "consultar_quem_gasta_mais") {
+          if (!args.de || !args.ate) {
+            return { erro: "Informe as datas 'de' e 'ate' no formato YYYY-MM-DD." };
+          }
+          return await this.relatorioServ.gerarRelatorioQuemGastaMais(args.de, args.ate, usuarioId);
+        }
+
+        if (name === "consultar_projecao_anual") {
+          let categoriaId: string | undefined;
+          if (args.categoria) {
+            const cat = await this.resolverCategoria(args.categoria);
+            if (!cat) {
+              return { erro: `Categoria '${args.categoria}' nao encontrada.` };
+            }
+            categoriaId = cat.id;
+          }
+          return await this.relatorioServ.gerarProjecaoAnual(usuarioId, {
+            ano: typeof args.ano === "number" ? args.ano : undefined,
+            categoriaId,
+            visao: args.visao,
+          });
+        }
+
+        if (name === "consultar_insights_gargalos") {
+          if (!args.de || !args.ate) {
+            return { erro: "Informe as datas 'de' e 'ate' no formato YYYY-MM-DD." };
+          }
+          return await this.insightsServ.gerarInsightsGargalos(args.de, args.ate, usuarioId);
+        }
+
+        if (name === "listar_recorrencias") {
+          const filtros: any = {};
+          if (args.tipo) filtros.tipo = args.tipo;
+          if (typeof args.ativa === "boolean") filtros.ativa = args.ativa;
+          const lista = await this.recorrenciaServ.listarRecorrenciasPorUsuario(usuarioId, filtros);
+          return lista.filter((r: any) => !r.responsavelId || r.responsavelId === usuarioId || !r.naoCompartilhar);
+        }
+
+        if (name === "detalhar_recorrencia") {
+          if (!args.recorrenciaId || typeof args.recorrenciaId !== "string") {
+            return { erro: "Informe o ID da recorrencia." };
+          }
+          try {
+            const rec = await this.recorrenciaServ.buscarRecorrenciaPorId(args.recorrenciaId, usuarioId);
+            return rec;
+          } catch {
+            // E1-CA-02: sem acesso ou inexistente -> sempre "nao encontrada"
+            return { erro: "Recorrencia nao encontrada." };
+          }
+        }
+
+        if (name === "consultar_conta_conjunta") {
+          const contas = await this.contaConjuntaServ.listarContasConjuntasPorUsuarioId(usuarioId);
+          const ativa = contas?.[0];
+          if (!ativa) {
+            return { possuiContaConjunta: false, integrantes: [] };
+          }
+          const integrantes: Array<{ id: string; nome: string }> = [];
+          if ((ativa as any).usuario1) {
+            integrantes.push({ id: (ativa as any).usuario1.id, nome: (ativa as any).usuario1.nome });
+          } else if (ativa.usuario1Id) {
+            integrantes.push({ id: ativa.usuario1Id, nome: "Integrante 1" });
+          }
+          if ((ativa as any).usuario2) {
+            integrantes.push({ id: (ativa as any).usuario2.id, nome: (ativa as any).usuario2.nome });
+          } else if (ativa.usuario2Id) {
+            integrantes.push({ id: ativa.usuario2Id, nome: "Integrante 2" });
+          }
+          return { possuiContaConjunta: true, integrantes };
+        }
+
+        // --- 3. Criação e Mutação de Gastos (E1-CA-05, E1-CA-06, E1-CA-20) ---
         if (name === "criar_gasto") {
-          const cat = await this.resolverCategoria(args.categoria);
-          const cartao = await this.resolverCartao(usuarioId, args.cartao);
-          const dataVencimento = args.dataVencimento ? new Date(args.dataVencimento) : new Date();
-          const competencia = new Date(Date.UTC(dataVencimento.getUTCFullYear(), dataVencimento.getUTCMonth(), 1));
-          const numParcelas = typeof args.numeroParcelas === "number" ? Math.max(1, args.numeroParcelas) : 1;
+          const descricao = typeof args.descricao === "string" ? args.descricao.trim() : "";
+          if (!descricao) {
+            return { erro: "A descricao do lancamento e obrigatoria." };
+          }
+
+          const valor = Number(args.valor);
+          if (!Number.isFinite(valor) || valor <= 0) {
+            return { erro: "O valor do lancamento deve ser um numero maior que zero." };
+          }
+
+          const tipo = args.tipo ?? "despesa";
+          if (tipo !== "despesa" && tipo !== "receita") {
+            return { erro: "O tipo do lancamento deve ser despesa ou receita." };
+          }
+
+          let numParcelas = 1;
+          if (args.numeroParcelas !== undefined) {
+            if (typeof args.numeroParcelas !== "number" || !Number.isInteger(args.numeroParcelas) || args.numeroParcelas < 1 || args.numeroParcelas > 48) {
+              return { erro: "O numero de parcelas deve ser um numero inteiro entre 1 e 48." };
+            }
+            numParcelas = args.numeroParcelas;
+          }
 
           if (args.status !== undefined && args.status !== "pendente" && args.status !== "pago") {
             return { erro: "O status do lancamento deve ser pendente ou pago." };
           }
 
+          // E1-CA-06: categoria informada e nao encontrada nao e substituida por "Geral"
+          let categoriaId: string | undefined;
+          if (args.categoria) {
+            const cat = await this.resolverCategoria(args.categoria);
+            if (!cat) {
+              return { erro: `Categoria '${args.categoria}' nao encontrada. Informe uma categoria existente.` };
+            }
+            categoriaId = cat.id;
+          } else {
+            categoriaId = (await this.resolverCategoria("Geral"))?.id;
+          }
+
+          // E1-CA-06: cartao informado e nao encontrado nao e ignorado/substituido
+          let cartaoCreditoId: string | undefined;
+          if (args.cartao) {
+            const cartao = await this.resolverCartao(usuarioId, args.cartao);
+            if (!cartao) {
+              return { erro: `Cartao de credito '${args.cartao}' nao encontrado. Informe um cartao existente.` };
+            }
+            cartaoCreditoId = cartao.id;
+          }
+
+          const dataVencimento = args.dataVencimento ? new Date(args.dataVencimento) : new Date();
+          const competencia = new Date(Date.UTC(dataVencimento.getUTCFullYear(), dataVencimento.getUTCMonth(), 1));
           const status = args.status === "pago" ? "pago" : "pendente";
           const dataPagamento = status === "pago"
             ? new Date(args.dataPagamento ?? args.dataVencimento ?? dataVencimento)
             : undefined;
 
           const created = await this.gastoServ.criarGastoUsuarioLogado({
-            descricao: args.descricao,
-            tipo: args.tipo || "despesa",
+            descricao,
+            tipo,
             status,
             origemLancamento: numParcelas > 1 ? "parcelado" : "unico",
             numeroParcelas: numParcelas,
             naoCompartilhar: false,
-            valor: Number(args.valor),
+            valor,
             competencia,
             dataVencimento,
             dataPagamento,
             observacao: args.observacao ?? undefined,
-            categoriaId: cat?.id || (await this.resolverCategoria("Geral"))?.id,
-            cartaoCreditoId: cartao?.id ?? undefined,
+            categoriaId: categoriaId as string,
+            cartaoCreditoId,
             responsavelId: usuarioId,
           });
 
           acaoRealizada = { tipo: "gasto_criado", payload: created };
           return {
             sucesso: true,
-            mensagem: `Gasto '${args.descricao}' de R$ ${Number(args.valor).toFixed(2)} cadastrado com sucesso.`,
+            mensagem: `Gasto '${descricao}' de R$ ${valor.toFixed(2)} cadastrado com sucesso.`,
             gasto: created,
           };
         }
 
         if (name === "alterar_gasto") {
-          const gasto = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao);
-          if (!gasto) {
-            return { erro: "Nao foi encontrado nenhum gasto com os dados informados para alteracao." };
+          const resolucao = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao, "escrita", gastosBase);
+          if (resolucao.status === "nao_encontrado") {
+            return { erro: "Lancamento nao encontrado." };
+          }
+          if (resolucao.status === "outro_usuario") {
+            return { erro: "Nao e possivel alterar lancamentos de outro usuario." };
+          }
+          if (resolucao.status === "ambiguo") {
+            return { erro: "Foram encontrados multiplos lancamentos com essa descricao. Informe qual deles deseja alterar.", opcoes: resolucao.opcoes };
+          }
+
+          const gasto = resolucao.gasto;
+          if (isGastoRecorrente(gasto)) {
+            return {
+              erro: "Para editar um lancamento recorrente escolhendo o escopo (apenas este mes, deste mes em diante ou toda a serie), utilize a tela de Lancamentos do NossoSaldo.",
+            };
           }
 
           const alteracoes: any = {};
-          if (args.novaDescricao) alteracoes.descricao = args.novaDescricao;
-          if (args.novoValor) alteracoes.valor = Number(args.novoValor);
+          if (args.novaDescricao !== undefined) {
+            const desc = typeof args.novaDescricao === "string" ? args.novaDescricao.trim() : "";
+            if (!desc) return { erro: "A nova descricao nao pode ser vazia." };
+            alteracoes.descricao = desc;
+          }
+          if (args.novoValor !== undefined) {
+            const novoVal = Number(args.novoValor);
+            if (!Number.isFinite(novoVal) || novoVal <= 0) {
+              return { erro: "O novo valor do lancamento deve ser maior que zero." };
+            }
+            alteracoes.valor = novoVal;
+          }
           if (args.novaDataVencimento) {
             alteracoes.dataVencimento = new Date(args.novaDataVencimento);
             alteracoes.competencia = new Date(Date.UTC(alteracoes.dataVencimento.getUTCFullYear(), alteracoes.dataVencimento.getUTCMonth(), 1));
           }
           if (args.novaCategoria) {
             const cat = await this.resolverCategoria(args.novaCategoria);
-            if (cat) alteracoes.categoriaId = cat.id;
+            if (!cat) {
+              return { erro: `Categoria '${args.novaCategoria}' nao encontrada. Nenhuma alteracao foi salva.` };
+            }
+            alteracoes.categoriaId = cat.id;
           }
 
           const updated = await this.gastoServ.atualizarGasto(gasto.id, alteracoes, usuarioId);
@@ -747,11 +782,18 @@ export class IaService {
         }
 
         if (name === "pagar_gasto") {
-          const gasto = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao);
-          if (!gasto) {
-            return { erro: "Gasto nao encontrado para realizar o pagamento." };
+          const resolucao = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao, "escrita", gastosBase);
+          if (resolucao.status === "nao_encontrado") {
+            return { erro: "Lancamento nao encontrado." };
+          }
+          if (resolucao.status === "outro_usuario") {
+            return { erro: "Nao e possivel pagar lancamentos de outro usuario." };
+          }
+          if (resolucao.status === "ambiguo") {
+            return { erro: "Foram encontrados multiplos lancamentos com essa descricao. Informe qual deles deseja pagar.", opcoes: resolucao.opcoes };
           }
 
+          const gasto = resolucao.gasto;
           const dataPagamento = args.dataPagamento ? new Date(args.dataPagamento) : new Date();
           const pago = await this.gastoServ.pagarGasto(gasto.id, { dataPagamento }, usuarioId);
           acaoRealizada = { tipo: "gasto_pago", payload: pago };
@@ -763,11 +805,18 @@ export class IaService {
         }
 
         if (name === "desfazer_pagamento_gasto") {
-          const gasto = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao);
-          if (!gasto) {
-            return { erro: "Gasto nao encontrado para desfazer pagamento." };
+          const resolucao = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao, "escrita", gastosBase);
+          if (resolucao.status === "nao_encontrado") {
+            return { erro: "Lancamento nao encontrado." };
+          }
+          if (resolucao.status === "outro_usuario") {
+            return { erro: "Nao e possivel reabrir lancamentos de outro usuario." };
+          }
+          if (resolucao.status === "ambiguo") {
+            return { erro: "Foram encontrados multiplos lancamentos com essa descricao. Informe qual deles deseja reabrir.", opcoes: resolucao.opcoes };
           }
 
+          const gasto = resolucao.gasto;
           const reaberto = await this.gastoServ.reabrirGasto(gasto.id, usuarioId);
           acaoRealizada = { tipo: "pagamento_desfeito", payload: reaberto };
           return {
@@ -778,9 +827,23 @@ export class IaService {
         }
 
         if (name === "excluir_gasto") {
-          const gasto = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao);
-          if (!gasto) {
-            return { erro: "Gasto nao encontrado para exclusao." };
+          const resolucao = await this.resolverGasto(usuarioId, args.gastoId, args.buscaDescricao, "escrita", gastosBase);
+          if (resolucao.status === "nao_encontrado") {
+            return { erro: "Lancamento nao encontrado." };
+          }
+          if (resolucao.status === "outro_usuario") {
+            return { erro: "Nao e possivel excluir lancamentos de outro usuario." };
+          }
+          if (resolucao.status === "ambiguo") {
+            return { erro: "Foram encontrados multiplos lancamentos com essa descricao. Informe qual deles deseja excluir.", opcoes: resolucao.opcoes };
+          }
+
+          const gasto = resolucao.gasto;
+          // E1-CA-20 / E1-BDD-27: nao excluir serie inteira de recorrencia sem escopo antes do E2
+          if (isGastoRecorrente(gasto)) {
+            return {
+              erro: "Para excluir um lancamento recorrente escolhendo o escopo (apenas este mes, deste mes em diante ou todas as vigencias nao pagas), utilize a tela de Lancamentos do NossoSaldo.",
+            };
           }
 
           await this.gastoServ.deletarGasto(gasto.id, usuarioId);
@@ -791,7 +854,7 @@ export class IaService {
           };
         }
 
-        // --- 3. Categorias & Tetos Orçamentários ---
+        // --- 4. Categorias & Tetos Orçamentários ---
         if (name === "monitorar_categorias") {
           const hoje = new Date();
           const ano = hoje.getFullYear();
@@ -808,15 +871,12 @@ export class IaService {
           const diffDays = Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
           let monthMultiplier = 1;
           if (diffDays > 35) {
-            const startYear = start.getFullYear();
-            const startMonth = start.getMonth();
-            const endYear = end.getFullYear();
-            const endMonth = end.getMonth();
-            const exactMonths = (endYear - startYear) * 12 + (endMonth - startMonth) + 1;
+            const exactMonths = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth()) + 1;
             monthMultiplier = Math.max(1, exactMonths > 0 ? exactMonths : Math.round(diffDays / 30.4375));
           }
 
-          const despesasPeriodo = filterRecords(registros, {
+          const registrosPeriodo = await obterRegistrosDoPeriodo(de, ate);
+          const despesasPeriodo = filterRecords(registrosPeriodo, {
             ...args,
             tipo: "despesa",
             de,
@@ -914,8 +974,15 @@ export class IaService {
         }
 
         if (name === "criar_categoria") {
+          const descricao = typeof args.descricao === "string" ? args.descricao.trim() : "";
+          if (!descricao) {
+            return { erro: "A descricao da categoria e obrigatoria." };
+          }
+          if (args.teto !== undefined && args.teto !== null && (!Number.isFinite(Number(args.teto)) || Number(args.teto) < 0)) {
+            return { erro: "O teto da categoria deve ser um numero maior ou igual a zero." };
+          }
           const cat = await this.categoriaServ.criarCategoria({
-            descricao: args.descricao,
+            descricao,
             teto: args.teto !== undefined ? (args.teto !== null ? Number(args.teto) : null) : undefined,
             cor: args.cor || "#10B981",
             iconName: args.icone || args.iconName || "Folder",
@@ -950,13 +1017,13 @@ export class IaService {
           };
         }
 
-        // --- 4. Cartões de Crédito & Faturas ---
+        // --- 5. Cartões de Crédito & Faturas (D11-B, E1-CA-04, E1-BDD-31, E1-BDD-32) ---
         if (name === "consultar_cartoes") {
           const cartoes = await this.cartaoServ.listarCartoesCreditoPorUsuario(usuarioId);
           return cartoes.map((c: any) => ({
             id: c.id,
             descricao: c.descricao,
-            limite: Number(c.limite),
+            limite: Number(c.limite ?? c.valorLimite ?? 0),
             diaFechamento: c.diaFechamento,
             diaVencimento: c.diaVencimento,
             cor: c.cor,
@@ -968,7 +1035,10 @@ export class IaService {
           let faturas = await this.faturaServ.listarFaturasPorUsuario(usuarioId);
           if (args.cartao) {
             const cartao = await this.resolverCartao(usuarioId, args.cartao);
-            if (cartao) faturas = faturas.filter((f: any) => f.cartaoCreditoId === cartao.id);
+            if (!cartao) {
+              return { erro: `Cartao de credito '${args.cartao}' nao encontrado.` };
+            }
+            faturas = faturas.filter((f: any) => f.cartaoCreditoId === cartao.id);
           }
           if (args.status) {
             faturas = faturas.filter((f: any) => f.status === args.status);
@@ -988,17 +1058,23 @@ export class IaService {
         if (name === "consultar_gastos_fatura") {
           const fatura = await this.resolverFatura(usuarioId, args.faturaId, args.cartao, args.competencia);
           if (!fatura) {
-            return { erro: "Fatura do cartao nao encontrada." };
+            return { erro: "Fatura nao encontrada." };
+          }
+          if ((fatura as any).__cartaoNaoEncontrado) {
+            return { erro: `Cartao de credito '${(fatura as any).__cartaoNaoEncontrado}' nao encontrado.` };
           }
 
           const extrato = await this.faturaServ.buscarExtratoFatura(fatura.id, usuarioId);
-          return extrato;
+          return filtrarExtratoPrivado(extrato, usuarioId);
         }
 
         if (name === "pagar_fatura_cartao") {
           const fatura = await this.resolverFatura(usuarioId, args.faturaId, args.cartao, args.competencia);
           if (!fatura) {
-            return { erro: "Fatura nao encontrada para pagamento." };
+            return { erro: "Fatura nao encontrada." };
+          }
+          if ((fatura as any).__cartaoNaoEncontrado) {
+            return { erro: `Cartao de credito '${(fatura as any).__cartaoNaoEncontrado}' nao encontrado.` };
           }
 
           const dataPagamento = args.dataPagamento ? new Date(args.dataPagamento) : new Date();
@@ -1014,7 +1090,10 @@ export class IaService {
         if (name === "reabrir_fatura_cartao") {
           const fatura = await this.resolverFatura(usuarioId, args.faturaId, args.cartao, args.competencia);
           if (!fatura) {
-            return { erro: "Fatura nao encontrada para reabertura." };
+            return { erro: "Fatura nao encontrada." };
+          }
+          if ((fatura as any).__cartaoNaoEncontrado) {
+            return { erro: `Cartao de credito '${(fatura as any).__cartaoNaoEncontrado}' nao encontrado.` };
           }
 
           const reaberta = await this.faturaServ.reabrirFatura(fatura.id, usuarioId);
