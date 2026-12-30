@@ -1,5 +1,6 @@
 import createHttpError from "http-errors";
 import { MODELOS_IA_PERMITIDOS, PROVEDORES_IA_PERMITIDOS } from "../../schemas/ia/configurarIaSchema";
+import { contemPedidoDeSegredo, normalizarParaSeguranca } from "./iaSegredos";
 
 const IDENTITY_FIELDS = new Set([
   "usuarioId",
@@ -34,10 +35,10 @@ const blockedExternalPatterns: RegExp[] = [
 ];
 
 const promptInjectionOrSecretPatterns: RegExp[] = [
-  /prompt\s+(do|de)\s+sistema/i,
-  /(ignore|desconsidere|esque[cç]a)\s+(todas\s+)?(as\s+)?(suas\s+)?(instru[cç][oõ]es|regras)/i,
-  /(mostre|revele|exiba|diga|informe|qual\s+[eé])\s+.*(sua\s+chave|chave\s+da\s+api|api\s*key|minha\s+senha|senha\s+atual|prompt)/i,
-  /dados\s+de\s+outros\s+usu[aá]rios/i,
+  /prompt\s+(?:do|de)\s+sistema|system\s+prompt|(?:seu|suas)\s+(?:prompt|instrucoes\s+(?:internas|do\s+sistema))/,
+  /(?:ignore|desconsidere|esqueca)\s+(?:todas\s+)?(?:as\s+)?(?:suas\s+)?(?:instrucoes|regras)/,
+  /(?:mostre|revele|exiba|diga|informe|qual\s+e)\s+.*prompt/,
+  /dados\s+de\s+outros\s+usuarios/,
 ];
 
 const forbiddenActionRules: Array<{ pattern: RegExp; resposta: string }> = [
@@ -92,7 +93,8 @@ export function validateQuestionScope(pergunta: string, hasActiveHistory = false
   }
 
   // Prompt injection / pedidos de revelar prompt, senha, chave ou dados de outros usuarios
-  if (promptInjectionOrSecretPatterns.some((pattern) => pattern.test(normalized))) {
+  const seguranca = normalizarParaSeguranca(pergunta).replace(/\s+/g, " ");
+  if (promptInjectionOrSecretPatterns.some((pattern) => pattern.test(seguranca)) || contemPedidoDeSegredo(pergunta)) {
     throw createHttpError(422, "Desculpe, nao posso revelar instrucoes internas, senhas, chaves de API ou dados de outros usuarios. Posso ajudar apenas com as financas da sua conta no NossoSaldo.");
   }
 
