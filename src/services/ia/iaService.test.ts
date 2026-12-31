@@ -247,8 +247,8 @@ describe("IaService", () => {
       responder: jest.fn(),
       responderComFuncoes: jest.fn().mockImplementation(async ({ execute }: { execute: (name: string, args: string) => Promise<unknown> }) => {
         const res = await execute("criar_gasto", JSON.stringify({ descricao: "Almoco", valor: 45, categoria: "Alimentacao" }));
-        expect(res).toMatchObject({ sucesso: true, mensagem: expect.stringContaining("Almoco") });
-        return "Gasto de R$ 45,00 em Almoco cadastrado com sucesso.";
+        expect(res).toMatchObject({ previaGerada: true, previa: expect.objectContaining({ descricao: "Almoco" }) });
+        return "Previa gerada para cadastrar Almoco de R$ 45,00.";
       }),
     };
     const configuracoes = { buscarPorUsuarioId: jest.fn().mockResolvedValue({ provedor: "openai", modelo: "test", chaveCriptografada: "c", iv: "iv", authTag: "t" }) };
@@ -267,10 +267,10 @@ describe("IaService", () => {
     );
 
     const resultado = await service.consultar("Cadastre um gasto de almoco de 45 reais", "user-1");
-    expect(resultado).toMatchObject({
-      resposta: expect.stringContaining("cadastrado"),
-      acaoRealizada: expect.objectContaining({ tipo: "gasto_criado" }),
-    });
+    expect(resultado.previas).toHaveLength(1);
+    expect(gastoServ.criarGastoUsuarioLogado).not.toHaveBeenCalled();
+    const confirmacao = await service.confirmarAcao(resultado.previas[0].id, "user-1");
+    expect(confirmacao.acaoRealizada).toMatchObject({ tipo: "gasto_criado" });
     expect(gastoServ.criarGastoUsuarioLogado).toHaveBeenCalledWith(expect.objectContaining({
       descricao: "Almoco",
       valor: 45,
@@ -296,8 +296,8 @@ describe("IaService", () => {
           dataVencimento: "2026-07-22",
           dataPagamento: "2026-07-22",
         }));
-        expect(res).toMatchObject({ sucesso: true });
-        return "Conta de luz cadastrada como paga.";
+        expect(res).toMatchObject({ previaGerada: true });
+        return "Previa para cadastrar conta de luz como paga.";
       }),
     };
     const configuracoes = { buscarPorUsuarioId: jest.fn().mockResolvedValue({ provedor: "openai", modelo: "test", chaveCriptografada: "c", iv: "iv", authTag: "t" }) };
@@ -315,7 +315,9 @@ describe("IaService", () => {
       {} as any,
     );
 
-    await service.consultar("Cadastre um gasto de luz de julho como pago", "user-1");
+    const consultaPago = await service.consultar("Cadastre um gasto de luz de julho como pago", "user-1");
+    expect(consultaPago.previas).toHaveLength(1);
+    await service.confirmarAcao(consultaPago.previas[0].id, "user-1");
     expect(gastoServ.criarGastoUsuarioLogado).toHaveBeenCalledWith(expect.objectContaining({
       descricao: "Conta de luz",
       status: "pago",
@@ -337,8 +339,8 @@ describe("IaService", () => {
       responder: jest.fn(),
       responderComFuncoes: jest.fn().mockImplementation(async ({ execute }: { execute: (name: string, args: string) => Promise<unknown> }) => {
         const res = await execute("pagar_fatura_cartao", JSON.stringify({ cartao: "Nubank" }));
-        expect(res).toMatchObject({ sucesso: true });
-        return "Fatura do Nubank de R$ 1.500,00 paga com sucesso.";
+        expect(res).toMatchObject({ previaGerada: true });
+        return "Previa para pagar a fatura do Nubank de R$ 1.500,00.";
       }),
     };
     const configuracoes = { buscarPorUsuarioId: jest.fn().mockResolvedValue({ provedor: "openai", modelo: "test", chaveCriptografada: "c", iv: "iv", authTag: "t" }) };
@@ -357,10 +359,9 @@ describe("IaService", () => {
     );
 
     const resultado = await service.consultar("Pagar a fatura do cartao Nubank", "user-1");
-    expect(resultado).toMatchObject({
-      resposta: expect.stringContaining("paga"),
-      acaoRealizada: expect.objectContaining({ tipo: "fatura_paga" }),
-    });
+    expect(resultado.previas).toHaveLength(1);
+    const confFat = await service.confirmarAcao(resultado.previas[0].id, "user-1");
+    expect(confFat.acaoRealizada).toMatchObject({ tipo: "fatura_paga" });
     expect(faturaServ.pagarFatura).toHaveBeenCalledWith("fat-1", expect.any(Object), "user-1");
   });
 
@@ -397,17 +398,17 @@ describe("IaService", () => {
     const provider = {
       responder: jest.fn(),
       responderComFuncoes: jest.fn().mockImplementation(async ({ execute }: { execute: (name: string, args: string) => Promise<unknown> }) => {
-        await expect(execute("alterar_gasto", JSON.stringify({ gastoId: "g-1", novaDescricao: "Luz Nova", novoValor: 160, novaCategoria: "Moradia" }))).resolves.toMatchObject({ sucesso: true });
-        await expect(execute("pagar_gasto", JSON.stringify({ gastoId: "g-1" }))).resolves.toMatchObject({ sucesso: true });
-        await expect(execute("desfazer_pagamento_gasto", JSON.stringify({ buscaDescricao: "Luz" }))).resolves.toMatchObject({ sucesso: true });
-        await expect(execute("excluir_gasto", JSON.stringify({ buscaDescricao: "Luz" }))).resolves.toMatchObject({ sucesso: true });
+        await expect(execute("alterar_gasto", JSON.stringify({ gastoId: "g-1", novaDescricao: "Luz Nova", novoValor: 160, novaCategoria: "Moradia" }))).resolves.toMatchObject({ previaGerada: true });
+        await expect(execute("pagar_gasto", JSON.stringify({ gastoId: "g-1" }))).resolves.toMatchObject({ previaGerada: true });
+        await expect(execute("desfazer_pagamento_gasto", JSON.stringify({ buscaDescricao: "Luz" }))).resolves.toMatchObject({ erro: expect.stringContaining("nao esta pago") });
+        await expect(execute("excluir_gasto", JSON.stringify({ buscaDescricao: "Luz" }))).resolves.toMatchObject({ previaGerada: true });
         await expect(execute("listar_categorias", "{}")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ descricao: "Moradia" })]));
-        await expect(execute("criar_categoria", JSON.stringify({ descricao: "Lazer", teto: 500 }))).resolves.toMatchObject({ sucesso: true, mensagem: expect.stringContaining("500.00") });
-        await expect(execute("alterar_categoria", JSON.stringify({ buscaDescricao: "Lazer", novoTeto: 700 }))).resolves.toMatchObject({ sucesso: true });
+        await expect(execute("criar_categoria", JSON.stringify({ descricao: "Lazer", teto: 500 }))).resolves.toMatchObject({ erro: expect.stringContaining("Categorias") });
+        await expect(execute("alterar_categoria", JSON.stringify({ buscaDescricao: "Lazer", novoTeto: 700 }))).resolves.toMatchObject({ erro: expect.stringContaining("Categorias") });
         await expect(execute("consultar_cartoes", "{}")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ descricao: "Nubank" })]));
         await expect(execute("consultar_faturas_cartao", JSON.stringify({ cartao: "Nubank" }))).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ valorTotal: 300 })]));
         await expect(execute("consultar_gastos_fatura", JSON.stringify({ faturaId: "fat-1" }))).resolves.toMatchObject({ id: "fat-1" });
-        await expect(execute("reabrir_fatura_cartao", JSON.stringify({ cartao: "Nubank" }))).resolves.toMatchObject({ sucesso: true });
+        await expect(execute("reabrir_fatura_cartao", JSON.stringify({ cartao: "Nubank" }))).resolves.toMatchObject({ previaGerada: true });
         return "Operações executadas com sucesso.";
       }),
     };

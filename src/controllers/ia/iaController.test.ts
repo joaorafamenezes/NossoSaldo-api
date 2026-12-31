@@ -73,4 +73,25 @@ describe("IaController", () => {
 
     expect(next).toHaveBeenCalledWith(error);
   });
+
+  it("confirma e cancela acao usando previaId da rota e usuario do token", async () => {
+    request.params = { previaId: "prev-1" };
+    (iaService.confirmarAcao as jest.Mock).mockResolvedValue({ previa: { id: "prev-1", status: "confirmada" } });
+    await iaController.confirmarAcao(request as Request, response as Response, next);
+    expect(iaService.confirmarAcao).toHaveBeenCalledWith("prev-1", "user-1");
+    expect(response.status).toHaveBeenCalledWith(StatusCodes.OK);
+
+    (iaService.cancelarAcao as jest.Mock).mockResolvedValue({ previa: { id: "prev-1", status: "cancelada" } });
+    await iaController.cancelarAcao(request as Request, response as Response, next);
+    expect(iaService.cancelarAcao).toHaveBeenCalledWith("prev-1", "user-1");
+
+    const err = new Error("falha");
+    (iaService.confirmarAcao as jest.Mock).mockRejectedValueOnce(err);
+    await iaController.confirmarAcao(request as Request, response as Response, next);
+    expect(next).toHaveBeenCalledWith(err);
+
+    (iaService.cancelarAcao as jest.Mock).mockRejectedValueOnce(err);
+    await iaController.cancelarAcao(request as Request, response as Response, next);
+    expect(next).toHaveBeenCalledWith(err);
+  });
 });

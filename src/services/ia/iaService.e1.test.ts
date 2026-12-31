@@ -577,10 +577,12 @@ describe("IaService — Entrega E1 (Seguranca, Isolamento e Consultas)", () => {
     const provider = {
       responderComFuncoes: jest.fn().mockImplementation(async ({ execute }) => {
         const delRec: any = await execute("excluir_gasto", JSON.stringify({ buscaDescricao: "Academia" }));
-        expect(delRec.erro).toContain("tela de Lancamentos");
+        expect(delRec.precisaEsclarecimento).toBe(true);
+        expect(delRec.erro).toContain("escopo");
 
         const editRec: any = await execute("alterar_gasto", JSON.stringify({ gastoId: "g-academia", novoValor: 150 }));
-        expect(editRec.erro).toContain("tela de Lancamentos");
+        expect(editRec.precisaEsclarecimento).toBe(true);
+        expect(editRec.erro).toContain("escopo");
 
         const editBruno: any = await execute("alterar_gasto", JSON.stringify({ gastoId: "g-bruno", novoValor: 1600 }));
         expect(editBruno.erro).toContain("outro usuario");
@@ -629,16 +631,19 @@ describe("IaService — Entrega E1 (Seguranca, Isolamento e Consultas)", () => {
     const provider = {
       responderComFuncoes: jest.fn().mockImplementation(async ({ execute }) => {
         const paga = await execute("pagar_fatura_cartao", JSON.stringify({ faturaId: "fat-bruno-1" }));
-        expect(paga).toMatchObject({ sucesso: true });
+        expect(paga).toMatchObject({ previaGerada: true });
 
         const reaberta = await execute("reabrir_fatura_cartao", JSON.stringify({ faturaId: "fat-bruno-1" }));
-        expect(reaberta).toMatchObject({ sucesso: true });
-        return "Fatura paga e reaberta.";
+        expect(reaberta).toMatchObject({ previaGerada: true });
+        return "Previas geradas para pagar e reabrir fatura.";
       }),
     };
 
     const { service } = buildService(provider, mocks);
-    await service.consultar("Pague e depois reabra a fatura do cartao do Bruno", "ana-id");
+    const out = await service.consultar("Pague e depois reabra a fatura do cartao do Bruno", "ana-id");
+    expect(out.previas).toHaveLength(2);
+    await service.confirmarAcao(out.previas[0].id, "ana-id");
+    await service.confirmarAcao(out.previas[1].id, "ana-id");
     expect(mocks.faturaServ.pagarFatura).toHaveBeenCalledWith("fat-bruno-1", expect.any(Object), "ana-id");
     expect(mocks.faturaServ.reabrirFatura).toHaveBeenCalledWith("fat-bruno-1", "ana-id");
   });
@@ -726,8 +731,8 @@ describe("IaService — Entrega E1 (Seguranca, Isolamento e Consultas)", () => {
         await expect(execute("criar_gasto", JSON.stringify({ descricao: "   ", valor: 50 }))).resolves.toEqual({ erro: expect.stringContaining("obrigatoria") });
         await expect(execute("criar_gasto", JSON.stringify({ descricao: "X", valor: 50, tipo: "invalido" }))).resolves.toEqual({ erro: expect.stringContaining("despesa ou receita") });
         await expect(execute("criar_gasto", JSON.stringify({ descricao: "X", valor: 50, status: "invalido" }))).resolves.toEqual({ erro: expect.stringContaining("pendente ou pago") });
-        await expect(execute("criar_categoria", JSON.stringify({ descricao: "  " }))).resolves.toEqual({ erro: expect.stringContaining("obrigatoria") });
-        await expect(execute("criar_categoria", JSON.stringify({ descricao: "Ok", teto: -5 }))).resolves.toEqual({ erro: expect.stringContaining("maior ou igual a zero") });
+        await expect(execute("criar_categoria", JSON.stringify({ descricao: "  " }))).resolves.toEqual({ erro: expect.stringContaining("Categorias") });
+        await expect(execute("criar_categoria", JSON.stringify({ descricao: "Ok", teto: -5 }))).resolves.toEqual({ erro: expect.stringContaining("Categorias") });
 
         // Cartao nao encontrado em faturas
         await expect(execute("consultar_faturas_cartao", JSON.stringify({ cartao: "Inexistente" }))).resolves.toEqual({ erro: expect.stringContaining("Inexistente") });
