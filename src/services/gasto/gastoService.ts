@@ -1413,12 +1413,12 @@ class GastoService {
             throw createHttpError(404, "Gasto nao encontrado.");
         }
 
-        if (gasto.status === "pago") {
-            throw createHttpError(400, "Gasto ja esta pago.");
-        }
-
         if (gasto.responsavelId !== userId) {
             throw createHttpError(403, "Usuario nao autorizado a pagar este gasto.");
+        }
+
+        if (gasto.status === "pago") {
+            throw createHttpError(400, "Gasto ja esta pago.");
         }
 
         if (gasto.origemLancamento === "parcelado") {
@@ -1474,16 +1474,16 @@ class GastoService {
             throw createHttpError(404, "Gasto nao encontrado.");
         }
 
+        if (gasto.responsavelId !== userId) {
+            throw createHttpError(403, "Usuario nao autorizado a reabrir este gasto.");
+        }
+
         if (gasto.status !== "pago") {
             throw createHttpError(400, "Somente gastos quitados podem ser reabertos.");
         }
 
         if ((gasto as any).cartaoCreditoId) {
             throw createHttpError(400, "Gastos de cartao de credito so podem ser reabertos pela tela de faturas.");
-        }
-
-        if (gasto.responsavelId !== userId) {
-            throw createHttpError(403, "Usuario nao autorizado a reabrir este gasto.");
         }
 
         return await gastoRepository.reabrirGasto(id);
@@ -1496,12 +1496,12 @@ class GastoService {
             throw createHttpError(404, "Parcela nao encontrada.");
         }
 
-        if (parcela.status === "pago") {
-            throw createHttpError(400, "Parcela ja esta paga.");
-        }
-
         if (parcela.responsavelId !== userId) {
             throw createHttpError(403, "Usuario nao autorizado a pagar esta parcela.");
+        }
+
+        if (parcela.status === "pago") {
+            throw createHttpError(400, "Parcela ja esta paga.");
         }
 
         return await gastoRepository.pagarLancamentoBase(id, data.dataPagamento ?? new Date());
@@ -1514,12 +1514,12 @@ class GastoService {
             throw createHttpError(404, "Parcela nao encontrada.");
         }
 
-        if (parcela.status !== "pago") {
-            throw createHttpError(400, "Somente parcelas pagas podem ser reabertas.");
-        }
-
         if (parcela.responsavelId !== userId) {
             throw createHttpError(403, "Usuario nao autorizado a reabrir esta parcela.");
+        }
+
+        if (parcela.status !== "pago") {
+            throw createHttpError(400, "Somente parcelas pagas podem ser reabertas.");
         }
 
         return await gastoRepository.reabrirLancamentoBase(id);

@@ -15,6 +15,7 @@ describe('mainRouter extra routes', () => {
     jest.doMock('./middlewares/loginMiddleware', () => ({
       __esModule: true,
       default: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+      requireAdmin: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
     }));
     jest.doMock('../controllers/categoria/categoriaController', () => ({
       categoriaController: { buscarTodasCategorias, criarCategoria: jest.fn() },
@@ -47,6 +48,7 @@ describe('mainRouter extra routes', () => {
     jest.doMock('./middlewares/loginMiddleware', () => ({
       __esModule: true,
       default: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+      requireAdmin: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
     }));
     jest.doMock('./middlewares/usuarioMiddleware', () => ({
       validateUser: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
@@ -86,6 +88,7 @@ describe('mainRouter extra routes', () => {
     jest.doMock('./middlewares/loginMiddleware', () => ({
       __esModule: true,
       default: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+      requireAdmin: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
     }));
     jest.doMock('../controllers/categoria/categoriaController', () => ({
       categoriaController: { buscarTodasCategorias: jest.fn(), criarCategoria: jest.fn() },
