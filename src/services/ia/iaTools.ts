@@ -189,11 +189,11 @@ export const financialTools: LlmFunctionTool[] = [
     strict: false,
   },
 
-  // --- Operações de Gastos & Receitas ---
+  // --- Operações de Gastos, Parcelas & Recorrências (geram prévia para confirmação) ---
   {
     type: "function",
     name: "criar_gasto",
-    description: "Cria e cadastra um novo gasto ou receita para o usuario no NossoSaldo. Permite compras a vista ou parceladas (1 a 48 parcelas) e vinculacao a cartao de credito ou categoria.",
+    description: "Gera uma previa para cadastrar um novo gasto ou receita unico ou parcelado (1 a 48 parcelas) para o usuario. Nao grava antes da confirmacao pelo botao Confirmar.",
     parameters: {
       type: "object",
       properties: {
@@ -201,9 +201,10 @@ export const financialTools: LlmFunctionTool[] = [
         valor: { type: "number", description: "Valor monetario positivo em reais." },
         tipo: { type: "string", enum: ["despesa", "receita"], description: "Tipo do lancamento (padrao: despesa)." },
         dataVencimento: { type: "string", description: "Data de vencimento no formato YYYY-MM-DD." },
-        categoria: { type: "string", description: "Nome da categoria." },
-        cartao: { type: "string", description: "Nome do cartao de credito." },
+        categoria: { type: "string", description: "Nome da categoria existente." },
+        cartao: { type: "string", description: "Nome do cartao de credito existente." },
         numeroParcelas: { type: "integer", minimum: 1, maximum: 48, description: "Quantidade de parcelas entre 1 e 48 (padrao: 1)." },
+        naoCompartilhar: { type: "boolean", description: "Se true, o lancamento nao sera compartilhado com a conta conjunta (padrao: false, compartilhado)." },
         observacao: { type: "string", description: "Observacao adicional opcional." },
         status: { type: "string", enum: ["pendente", "pago"], description: "Status inicial (padrao: pendente)." },
         dataPagamento: { type: "string", description: "Data do pagamento YYYY-MM-DD quando status for pago." },
@@ -215,8 +216,32 @@ export const financialTools: LlmFunctionTool[] = [
   },
   {
     type: "function",
+    name: "criar_recorrencia",
+    description: "Gera uma previa para cadastrar um lancamento recorrente (ex: aluguel, academia) como na tela de Recorrencias. Nao grava antes da confirmacao.",
+    parameters: {
+      type: "object",
+      properties: {
+        descricao: { type: "string", description: "Nome ou descricao da recorrencia." },
+        valor: { type: "number", description: "Valor monetario positivo em reais." },
+        tipo: { type: "string", enum: ["despesa", "receita"], description: "Tipo do lancamento (padrao: despesa)." },
+        diaVencimento: { type: "integer", minimum: 1, maximum: 31, description: "Dia do mes de vencimento (1 a 31)." },
+        frequencia: { type: "string", enum: ["mensal", "anual", "semanal"], description: "Frequencia da recorrencia (padrao: mensal)." },
+        dataInicio: { type: "string", description: "Data de inicio YYYY-MM-DD." },
+        dataFim: { type: "string", description: "Data final opcional YYYY-MM-DD." },
+        categoria: { type: "string", description: "Nome da categoria existente." },
+        cartao: { type: "string", description: "Nome do cartao de credito existente." },
+        naoCompartilhar: { type: "boolean", description: "Se true, nao compartilha com a conta conjunta (padrao: false)." },
+        observacao: { type: "string", description: "Observacao adicional opcional." },
+      },
+      required: ["descricao", "valor"],
+      additionalProperties: false,
+    },
+    strict: false,
+  },
+  {
+    type: "function",
     name: "alterar_gasto",
-    description: "Altera dados de um gasto proprio do usuario (descricao, valor, data de vencimento ou categoria). Nao altera lancamentos recorrentes nem de outros usuarios.",
+    description: "Gera uma previa para alterar dados de um gasto proprio do usuario. Para recorrencias, exige escopoEdicao (THIS_ONLY, THIS_AND_FUTURE ou ALL_SERIES). Nao grava antes da confirmacao.",
     parameters: {
       type: "object",
       properties: {
@@ -225,7 +250,10 @@ export const financialTools: LlmFunctionTool[] = [
         novoValor: { type: "number", description: "Novo valor positivo em reais." },
         novaDescricao: { type: "string", description: "Nova descricao ou nome do gasto." },
         novaDataVencimento: { type: "string", description: "Nova data de vencimento no formato YYYY-MM-DD." },
-        novaCategoria: { type: "string", description: "Novo nome da categoria." },
+        novaCategoria: { type: "string", description: "Novo nome da categoria existente." },
+        naoCompartilhar: { type: "boolean", description: "Alterar compartilhamento com a conta conjunta." },
+        escopoEdicao: { type: "string", enum: ["THIS_ONLY", "THIS_AND_FUTURE", "ALL_SERIES"], description: "Obrigatorio para lancamentos recorrentes." },
+        targetCompetencia: { type: "string", description: "Competencia alvo YYYY-MM para recorrencias." },
       },
       required: [],
       additionalProperties: false,
@@ -235,7 +263,7 @@ export const financialTools: LlmFunctionTool[] = [
   {
     type: "function",
     name: "pagar_gasto",
-    description: "Realiza o pagamento e liquidacao de um gasto pendente do proprio usuario.",
+    description: "Gera uma previa para marcar como pago um gasto pendente do proprio usuario. Nao grava antes da confirmacao.",
     parameters: {
       type: "object",
       properties: {
@@ -251,7 +279,7 @@ export const financialTools: LlmFunctionTool[] = [
   {
     type: "function",
     name: "desfazer_pagamento_gasto",
-    description: "Desfaz o pagamento de um gasto previamente quitado do proprio usuario, retornando-o ao status pendente.",
+    description: "Gera uma previa para reabrir um gasto previamente pago do proprio usuario. Nao grava antes da confirmacao.",
     parameters: {
       type: "object",
       properties: {
@@ -266,12 +294,52 @@ export const financialTools: LlmFunctionTool[] = [
   {
     type: "function",
     name: "excluir_gasto",
-    description: "Exclui um gasto unico ou parcelado do proprio usuario. Para lancamentos recorrentes, orienta usar a tela.",
+    description: "Gera uma previa para excluir um gasto proprio do usuario. Para recorrencias, exige escopoExclusao (THIS_ONLY, THIS_AND_FUTURE ou ALL_UNPAID) e respeita meses pagos. Nao grava antes da confirmacao.",
     parameters: {
       type: "object",
       properties: {
-        gastoId: { type: "string", description: "ID do gasto." },
-        buscaDescricao: { type: "string", description: "Nome ou parte da descricao do gasto a excluir." },
+        gastoId: { type: "string", description: "ID do gasto a excluir." },
+        buscaDescricao: { type: "string", description: "Nome ou parte da descricao do gasto." },
+        escopoExclusao: { type: "string", enum: ["THIS_ONLY", "THIS_AND_FUTURE", "ALL_UNPAID"], description: "Obrigatorio para lancamentos recorrentes." },
+        targetCompetencia: { type: "string", description: "Competencia alvo YYYY-MM para recorrencias." },
+        acaoMesesFuturosPagos: { type: "string", enum: ["PRESERVE", "DELETE"], description: "Acao para meses futuros ja pagos quando escopoExclusao for THIS_AND_FUTURE." },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    strict: false,
+  },
+  {
+    type: "function",
+    name: "pagar_parcela",
+    description: "Gera uma previa para pagar uma parcela individual de um lancamento parcelado do proprio usuario. Nao grava antes da confirmacao.",
+    parameters: {
+      type: "object",
+      properties: {
+        parcelaId: { type: "string", description: "ID da parcela se conhecido." },
+        gastoId: { type: "string", description: "ID do lancamento parcelado." },
+        buscaDescricao: { type: "string", description: "Descricao da compra parcelada." },
+        competencia: { type: "string", description: "Competencia da parcela YYYY-MM." },
+        numeroParcela: { type: "integer", minimum: 1, maximum: 48, description: "Numero da parcela." },
+        dataPagamento: { type: "string", description: "Data do pagamento YYYY-MM-DD." },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    strict: false,
+  },
+  {
+    type: "function",
+    name: "reabrir_parcela",
+    description: "Gera uma previa para reabrir uma parcela individual paga de um lancamento parcelado do proprio usuario. Nao grava antes da confirmacao.",
+    parameters: {
+      type: "object",
+      properties: {
+        parcelaId: { type: "string", description: "ID da parcela se conhecido." },
+        gastoId: { type: "string", description: "ID do lancamento parcelado." },
+        buscaDescricao: { type: "string", description: "Descricao da compra parcelada." },
+        competencia: { type: "string", description: "Competencia da parcela YYYY-MM." },
+        numeroParcela: { type: "integer", minimum: 1, maximum: 48, description: "Numero da parcela." },
       },
       required: [],
       additionalProperties: false,
@@ -279,7 +347,7 @@ export const financialTools: LlmFunctionTool[] = [
     strict: false,
   },
 
-  // --- Categorias & Tetos Orçamentários ---
+  // --- Categorias & Tetos Orçamentários (somente leitura - D9-A) ---
   {
     type: "function",
     name: "monitorar_categorias",
@@ -311,46 +379,8 @@ export const financialTools: LlmFunctionTool[] = [
     },
     strict: false,
   },
-  {
-    type: "function",
-    name: "criar_categoria",
-    description: "Cria uma nova categoria para organizar gastos e receitas no NossoSaldo.",
-    parameters: {
-      type: "object",
-      properties: {
-        descricao: { type: "string" },
-        teto: { type: "number" },
-        cor: { type: "string" },
-        icone: { type: "string" },
-      },
-      required: ["descricao"],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
-  {
-    type: "function",
-    name: "alterar_categoria",
-    description: "Altera nome, cor, icone ou teto orcamentario de uma categoria existente.",
-    parameters: {
-      type: "object",
-      properties: {
-        categoriaId: { type: "string" },
-        nomeAtual: { type: "string" },
-        buscaDescricao: { type: "string" },
-        novaDescricao: { type: "string" },
-        novoTeto: { type: "number" },
-        teto: { type: "number" },
-        novaCor: { type: "string" },
-        novoIcone: { type: "string" },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    strict: false,
-  },
 
-  // --- Cartões de Crédito & Faturas ---
+  // --- Cartões de Crédito & Faturas (D11-B: fatura propria ou do parceiro da conta conjunta ativa) ---
   {
     type: "function",
     name: "consultar_cartoes",
@@ -397,7 +427,7 @@ export const financialTools: LlmFunctionTool[] = [
   {
     type: "function",
     name: "pagar_fatura_cartao",
-    description: "Efetua o pagamento total de uma fatura de cartao de credito (proprio ou do parceiro da conta conjunta ativa).",
+    description: "Gera uma previa para efetuar o pagamento total de uma fatura de cartao de credito (proprio ou do parceiro da conta conjunta ativa). Nao grava antes da confirmacao.",
     parameters: {
       type: "object",
       properties: {
@@ -414,7 +444,7 @@ export const financialTools: LlmFunctionTool[] = [
   {
     type: "function",
     name: "reabrir_fatura_cartao",
-    description: "Reabre uma fatura de cartao de credito fechada ou paga (proprio ou do parceiro da conta conjunta ativa).",
+    description: "Gera uma previa para reabrir uma fatura de cartao de credito fechada ou paga (proprio ou do parceiro da conta conjunta ativa). Nao grava antes da confirmacao.",
     parameters: {
       type: "object",
       properties: {

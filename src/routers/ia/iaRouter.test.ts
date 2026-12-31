@@ -27,6 +27,12 @@ describe("iaRouter", () => {
     const remover = jest.fn(async (_req, res) => {
       return res.status(200).json({ data: { configurada: false } });
     });
+    const confirmarAcao = jest.fn(async (req, res) => {
+      return res.status(200).json({ data: { previa: { id: req.params.previaId, status: "confirmada" } } });
+    });
+    const cancelarAcao = jest.fn(async (req, res) => {
+      return res.status(200).json({ data: { previa: { id: req.params.previaId, status: "cancelada" } } });
+    });
 
     jest.doMock("../middlewares/loginMiddleware", () => ({
       __esModule: true,
@@ -49,6 +55,8 @@ describe("iaRouter", () => {
         consultar,
         historico,
         removerHistorico,
+        confirmarAcao,
+        cancelarAcao,
       },
     }));
 
@@ -66,7 +74,7 @@ describe("iaRouter", () => {
       });
     });
 
-    return { app, consultar, historico, removerHistorico, status, configurar, remover };
+    return { app, consultar, historico, removerHistorico, status, configurar, remover, confirmarAcao, cancelarAcao };
   }
 
   it("should validate and forward an authenticated AI consultation", async () => {
@@ -177,5 +185,19 @@ describe("iaRouter", () => {
       }),
     );
     expect(consultar).toHaveBeenCalledTimes(20);
+  });
+
+  it("E2: expoe rotas autenticadas para confirmar e cancelar previa de acao da IA", async () => {
+    const { app, confirmarAcao, cancelarAcao } = await createTestApp("USUARIO");
+
+    const confRes = await request(app).post("/api/v1/ia/acoes/previa-123/confirmar").send({});
+    expect(confRes.status).toBe(200);
+    expect(confRes.body.data.previa).toEqual({ id: "previa-123", status: "confirmada" });
+    expect(confirmarAcao).toHaveBeenCalledTimes(1);
+
+    const cancRes = await request(app).post("/api/v1/ia/acoes/previa-456/cancelar").send({});
+    expect(cancRes.status).toBe(200);
+    expect(cancRes.body.data.previa).toEqual({ id: "previa-456", status: "cancelada" });
+    expect(cancelarAcao).toHaveBeenCalledTimes(1);
   });
 });
