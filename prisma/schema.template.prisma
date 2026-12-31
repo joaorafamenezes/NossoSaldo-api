@@ -59,6 +59,7 @@ model Usuario {
   cartoesCredito          CartaoCredito[]
   iaConfiguracao           IaConfiguracao?
   iaConversas              IaConversa[]
+  iaConsultaLimites        IaConsultaLimite[]
   releaseViews            UsuarioReleaseView[]
   fotoPerfil              FotoPerfil?
   createdAt               DateTime                 @default(now())
@@ -91,6 +92,15 @@ model IaConversa {
   createdAt  DateTime @default(now())
 
   @@index([usuarioId, createdAt])
+}
+
+model IaConsultaLimite {
+  id           String   @id @default(uuid())
+  usuarioId    String
+  usuario      Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  consultadoEm DateTime @default(now())
+
+  @@index([usuarioId, consultadoEm])
 }
 
 model EmailVerificationToken {

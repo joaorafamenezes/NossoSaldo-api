@@ -1,6 +1,7 @@
 export type LlmRequest = {
   question: string;
   context: string;
+  userFirstName?: string | null;
 };
 
 export type LlmFunctionTool = {
@@ -19,6 +20,7 @@ export type LlmMensagemHistorico = {
 export type LlmFunctionRequest = {
   question: string;
   history?: LlmMensagemHistorico[];
+  userFirstName?: string | null;
   tools: LlmFunctionTool[];
   execute: (name: string, argumentsJson: string) => Promise<unknown>;
 };

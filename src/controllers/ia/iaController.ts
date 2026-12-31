@@ -56,7 +56,9 @@ class IaController {
   async consultar(req: Request, res: Response, next: NextFunction) {
     try {
       const payload = res.locals.payload as Token;
-      const resultado = await iaService.consultar(req.body.pergunta, payload.id);
+      const resultado = res.locals.iaLockAcquired
+        ? await iaService.consultar(req.body.pergunta, payload.id, { lockJaAdquirido: true })
+        : await iaService.consultar(req.body.pergunta, payload.id);
 
       return sendSuccess(res, StatusCodes.OK, resultado);
     } catch (error) {
