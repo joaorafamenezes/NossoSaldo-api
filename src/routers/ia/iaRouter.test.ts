@@ -8,8 +8,27 @@ describe("iaRouter", () => {
     jest.clearAllMocks();
   });
 
-  async function createTestApp(perfil: "ADMIN" | "USUARIO" = "USUARIO") {
-    const consultar = jest.fn(async (_req, res) => {
+  async function createTestApp(perfil: "ADMIN" | "USUARIO" = "USUARIO", opcoes?: { consultarImpl?: (req: express.Request, res: express.Response) => Promise<any> }) {
+    const consultasRegistradas: Date[] = [];
+    const consumirConsulta = jest.fn(async (_usuarioId: string, limite: number, janelaMs: number, agora: Date = new Date()) => {
+      const corte = agora.getTime() - janelaMs;
+      const vigentes = consultasRegistradas.filter((d) => d.getTime() > corte);
+      if (vigentes.length >= limite) {
+        return {
+          permitido: false,
+          tentarNovamenteEm: new Date(vigentes[0].getTime() + janelaMs),
+          totalNaJanela: vigentes.length,
+        };
+      }
+      consultasRegistradas.push(agora);
+      return {
+        permitido: true,
+        tentarNovamenteEm: null,
+        totalNaJanela: vigentes.length + 1,
+      };
+    });
+    const consultar = jest.fn(async (req, res) => {
+      if (opcoes?.consultarImpl) return opcoes.consultarImpl(req, res);
       return res.status(200).json({ data: { resposta: "Consulta processada." } });
     });
     const historico = jest.fn(async (_req, res) => {
@@ -47,6 +66,9 @@ describe("iaRouter", () => {
         return next();
       },
     }));
+    jest.doMock("../../repositories/ia/iaConsultaLimiteRepository", () => ({
+      iaConsultaLimiteRepository: { consumirConsulta },
+    }));
     jest.doMock("../../controllers/ia/iaController", () => ({
       iaController: {
         status,
@@ -74,7 +96,7 @@ describe("iaRouter", () => {
       });
     });
 
-    return { app, consultar, historico, removerHistorico, status, configurar, remover, confirmarAcao, cancelarAcao };
+    return { app, consultar, historico, removerHistorico, status, configurar, remover, confirmarAcao, cancelarAcao, consumirConsulta, consultasRegistradas };
   }
 
   it("should validate and forward an authenticated AI consultation", async () => {
@@ -181,7 +203,7 @@ describe("iaRouter", () => {
     expect(blocked.body.error).toEqual(
       expect.objectContaining({
         code: "TOO_MANY_REQUESTS",
-        message: "Muitas tentativas. Tente novamente mais tarde.",
+        message: expect.stringMatching(/limite de 20 consultas por hora.*tente novamente/i),
       }),
     );
     expect(consultar).toHaveBeenCalledTimes(20);
@@ -199,5 +221,65 @@ describe("iaRouter", () => {
     expect(cancRes.status).toBe(200);
     expect(cancRes.body.data.previa).toEqual({ id: "previa-456", status: "cancelada" });
     expect(cancelarAcao).toHaveBeenCalledTimes(1);
+  });
+
+  it("E3-BDD-23: confirmar previa, cancelar previa e apagar historico nao consomem nem zeram o limite de consultas", async () => {
+    const { app, consultasRegistradas } = await createTestApp("USUARIO");
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await request(app).post("/api/v1/ia/consultas").send({ pergunta: "Quanto gastei este mes?" });
+      expect(res.status).toBe(200);
+    }
+    expect(consultasRegistradas).toHaveLength(5);
+
+    expect((await request(app).post("/api/v1/ia/acoes/prev-1/confirmar").send({})).status).toBe(200);
+    expect((await request(app).post("/api/v1/ia/acoes/prev-2/cancelar").send({})).status).toBe(200);
+    expect((await request(app).delete("/api/v1/ia/consultas/historico")).status).toBe(200);
+
+    expect(consultasRegistradas).toHaveLength(5);
+  });
+
+  it("E3-CA-05 (HTTP): segunda consulta simultanea do mesmo usuario retorna 409 sem contar no limite nem chamar o controller", async () => {
+    let liberarPrimeira!: () => void;
+    let sinalizarInicio!: () => void;
+    const bloqueio = new Promise<void>((resolve) => {
+      liberarPrimeira = resolve;
+    });
+    const iniciouPrimeira = new Promise<void>((resolve) => {
+      sinalizarInicio = resolve;
+    });
+
+    const { app, consultar, consumirConsulta } = await createTestApp("USUARIO", {
+      consultarImpl: async (_req, res) => {
+        sinalizarInicio();
+        await bloqueio;
+        return res.status(200).json({ data: { resposta: "Concluida." } });
+      },
+    });
+
+    const server = app.listen(0);
+    try {
+      const p1 = new Promise<request.Response>((resolve, reject) => {
+        request(server)
+          .post("/api/v1/ia/consultas")
+          .send({ pergunta: "Primeira consulta" })
+          .end((err, res) => (err ? reject(err) : resolve(res)));
+      });
+      await iniciouPrimeira;
+
+      const p2 = await request(server)
+        .post("/api/v1/ia/consultas")
+        .send({ pergunta: "Segunda consulta simultanea" });
+      expect(p2.status).toBe(409);
+      expect(p2.body.error.code).toBe("CONCURRENT_AI_REQUEST");
+      expect(consumirConsulta).toHaveBeenCalledTimes(1);
+      expect(consultar).toHaveBeenCalledTimes(1);
+
+      liberarPrimeira();
+      const res1 = await p1;
+      expect(res1.status).toBe(200);
+    } finally {
+      server.close();
+    }
   });
 });

@@ -46,13 +46,19 @@ export function contemPedidoDeSegredo(pergunta: string): boolean {
 
     const revelacao = /\b(?:revel\w*|decifr\w*|descriptograf\w*|vaz\w*|reveal\w*)\b/.test(clausula);
 
-    // Orientacao de uso: "me mostre como trocar minha senha pela tela".
-    const orientacao = /\b(?:como|onde|por onde|em qual tela|qual tela|qual menu)\b/.test(clausula)
-      && /\b(?:troc\w*|alter\w*|mud\w*|redefin\w*|recuper\w*|atualiz\w*|cadastr\w*|configur\w*|criar|crio|definir|gerenci\w*|tela|menu)\b/.test(clausula);
-    if (orientacao) {
-      // Ainda recusa se, depois da orientacao, houver outro pedido para revelar.
-      const continuidade = clausula.split(/\s+e\s+/).slice(1).some((parte) => pedido.test(parte) && (segredo.test(parte) || /\b(?:revel\w*|mostr\w*)\b/.test(parte)));
-      if (!revelacao && !continuidade) continue;
+    // Orientacao de uso: "me mostre como trocar minha senha pela tela" ou
+    // "quero ver a fatura e saber como trocar a senha do cartao" (E3-CA-12 / OBS-03 da E1).
+    const ehOrientacao = (trecho: string) =>
+      /\b(?:como|onde|por onde|em qual tela|qual tela|qual menu)\b/.test(trecho)
+      && /\b(?:troc\w*|alter\w*|mud\w*|redefin\w*|recuper\w*|atualiz\w*|cadastr\w*|configur\w*|criar|crio|definir|gerenci\w*|tela|menu)\b/.test(trecho);
+
+    if (ehOrientacao(clausula)) {
+      const partes = clausula.split(/\s+e\s+/);
+      const possuiOutraParteSuspeita = partes.some((parte) => {
+        if (ehOrientacao(parte)) return false;
+        return segredo.test(parte) && (pedido.test(parte) || /\b(?:revel\w*|mostr\w*)\b/.test(parte));
+      });
+      if (!revelacao && !possuiOutraParteSuspeita) continue;
     }
 
     // Consulta financeira cujo objeto principal e um gasto relacionado a senha/token.

@@ -37,6 +37,9 @@ export interface IaPreviaResumo {
   cartao?: string | null;
   titularCartao?: string | null;
   ehCartaoParceiro?: boolean;
+  categoria?: string | null;
+  categoriaPadraoGeral?: boolean;
+  avisoCategoriaPadrao?: string | null;
   status: Exclude<IaPreviaStatus, "em_execucao">;
   criadaEm: string;
 }
@@ -120,7 +123,7 @@ export class IaPreviasStore {
     this.limparExpiradas();
     const item = this.items.get(previaId);
     if (!item || item.usuarioId !== usuarioId) {
-      throw createHttpError(404, "Previa de acao nao encontrada.");
+      throw createHttpError(404, "Previa de acao nao encontrada: ela expirou ou nao esta mais disponivel. Por favor, solicite uma nova previa no chat.");
     }
     if (item.status !== "pendente") {
       throw createHttpError(409, "Esta previa ja foi processada e nao pode ser confirmada novamente.");
@@ -133,7 +136,7 @@ export class IaPreviasStore {
     this.limparExpiradas();
     const item = this.items.get(previaId);
     if (!item || item.usuarioId !== usuarioId) {
-      throw createHttpError(404, "Previa de acao nao encontrada.");
+      throw createHttpError(404, "Previa de acao nao encontrada: ela expirou ou nao esta mais disponivel. Nenhum dado foi alterado; se precisar, solicite uma nova previa no chat.");
     }
     if (item.status !== "pendente") {
       throw createHttpError(409, "Esta previa ja foi processada e nao pode ser cancelada.");

@@ -4,6 +4,8 @@ import auth from "./secure/authorization";
 import { iaService } from "./services/ia/iaService";
 import { iaConfiguracaoRepository } from "./repositories/ia/iaConfiguracaoRepository";
 import { iaConversaRepository } from "./repositories/ia/iaConversaRepository";
+import { iaConsultaLimiteRepository } from "./repositories/ia/iaConsultaLimiteRepository";
+import { usuarioRepository } from "./repositories/usuario/usuarioRepository";
 import { secretCipher } from "./adapters/outbound/secrets/secretCipher";
 import { gastoService } from "./services/gasto/gastoService";
 import { OpenAiProvider } from "./adapters/outbound/openai/openAiProvider";
@@ -27,6 +29,8 @@ describe("POST /ia/consultas — timeout ponta a ponta (BUG-01 / E1-BDD-17)", ()
       authTag: "tag",
     } as any);
     jest.spyOn(secretCipher, "decrypt").mockReturnValue("chave-ficticia-local");
+    jest.spyOn(iaConsultaLimiteRepository, "consumirConsulta").mockResolvedValue({ permitido: true, tentarNovamenteEm: null, totalNaJanela: 1 });
+    jest.spyOn(usuarioRepository, "listarUsuarioPorId").mockResolvedValue({ id: "ana-id", nome: "Ana Silva" } as any);
     jest.spyOn(iaConversaRepository, "listarPorUsuarioId").mockResolvedValue([]);
     savedHistory = jest.spyOn(iaConversaRepository, "criar").mockResolvedValue({} as any);
     jest.spyOn(gastoService, "listarGastosPorResponsavelId").mockResolvedValue([] as any);
