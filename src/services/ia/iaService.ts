@@ -1,7 +1,9 @@
 import createHttpError from "http-errors";
 import { gastoRepository } from "../../repositories/gasto/gastoRepository";
 import { LlmProviderPort } from "../../ports/outbound/llmProviderPort";
-import { OpenAiProvider } from "../../adapters/outbound/openai/openAiProvider";
+import { OpenAiProvider, sanitizarPrimeiroNome } from "../../adapters/outbound/openai/openAiProvider";
+import { usuarioRepository } from "../../repositories/usuario/usuarioRepository";
+import { controleConcorrenciaIa, MENSAGEM_CONSULTA_EM_ANDAMENTO } from "./iaConcorrencia";
 import { IaConfiguracaoRepositoryPort } from "../../ports/outbound/iaConfiguracaoRepositoryPort";
 import { iaConfiguracaoRepository } from "../../repositories/ia/iaConfiguracaoRepository";
 import { iaConversaRepository } from "../../repositories/ia/iaConversaRepository";
@@ -280,10 +282,26 @@ export class IaService {
     private readonly contaConjuntaServ: typeof defaultContaConjuntaService = defaultContaConjuntaService,
     private readonly previas: IaPreviasStore = iaPreviasStore,
     private readonly auditoria: IaAuditoriaRepository = iaAuditoriaRepository,
+    private readonly usuarios: Pick<typeof usuarioRepository, "listarUsuarioPorId"> = usuarioRepository,
   ) {
     this.usaGastoServiceParaListagem =
       gastos === gastoRepository
       || (gastoServ !== defaultGastoService && typeof (gastoServ as any)?.listarGastosPorResponsavelId === "function");
+  }
+
+  private async obterPrimeiroNomeUsuario(usuarioId: string): Promise<string | null> {
+    if (!this.usuarios || typeof this.usuarios.listarUsuarioPorId !== "function") {
+      return null;
+    }
+    if (this.gastos !== gastoRepository && this.usuarios === usuarioRepository) {
+      return null;
+    }
+    try {
+      const usuario = await this.usuarios.listarUsuarioPorId(usuarioId);
+      return sanitizarPrimeiroNome(usuario?.nome);
+    } catch {
+      return null;
+    }
   }
 
   private async carregarGastosAutorizados(usuarioId: string, filtros?: { de?: string; ate?: string }) {
@@ -719,7 +737,13 @@ export class IaService {
     return { removido: true };
   }
 
-  async consultar(pergunta: string, usuarioId: string) {
+  async consultar(pergunta: string, usuarioId: string, opcoes?: { lockJaAdquirido?: boolean }) {
+    const adquiriuLockLocal = !opcoes?.lockJaAdquirido;
+    if (adquiriuLockLocal && !controleConcorrenciaIa.tentarIniciar(usuarioId)) {
+      throw createHttpError(409, MENSAGEM_CONSULTA_EM_ANDAMENTO, { code: "CONCURRENT_AI_REQUEST" });
+    }
+
+    try {
     let historicoRecente: Array<{ role: "user" | "assistant"; content: string }> = [];
     if (this.conversas && this.conversas.listarPorUsuarioId) {
       try {
@@ -811,9 +835,12 @@ export class IaService {
       };
     };
 
+    const userFirstName = await this.obterPrimeiroNomeUsuario(usuarioId);
+
     const resposta = await provider.responderComFuncoes({
       question: pergunta,
       history: historicoRecente,
+      userFirstName,
       tools: financialTools,
       execute: async (name, argumentsJson) => {
         const args = parseArguments(argumentsJson);
@@ -981,6 +1008,7 @@ export class IaService {
 
           let categoriaId: string | undefined;
           let categoriaNome: string | null = null;
+          let usouCategoriaPadrao = false;
           if (args.categoria) {
             const cat = await this.resolverCategoria(args.categoria);
             if (!cat) {
@@ -992,6 +1020,7 @@ export class IaService {
             const geral = await this.resolverCategoria("Geral");
             categoriaId = geral?.id;
             categoriaNome = geral?.descricao ?? "Geral";
+            usouCategoriaPadrao = Boolean(categoriaId);
           }
 
           if (typeof categoriaId !== "string" || !categoriaId.trim()) {
@@ -1035,6 +1064,11 @@ export class IaService {
               escopoLabel: numParcelas > 1 ? `Parcelado em ${numParcelas}x` : "Lancamento unico",
               compartilhado: !naoCompartilhar,
               cartao: cartaoNome,
+              categoria: categoriaNome,
+              categoriaPadraoGeral: usouCategoriaPadrao || undefined,
+              avisoCategoriaPadrao: usouCategoriaPadrao
+                ? `Nenhuma categoria foi informada. Este lancamento sera gravado na categoria padrao "${categoriaNome}".`
+                : null,
             },
             payload: {
               descricao,
@@ -1072,14 +1106,27 @@ export class IaService {
           }
 
           let categoriaId: string | undefined;
+          let categoriaNome: string | null = null;
+          let usouCategoriaPadrao = false;
           if (args.categoria) {
             const cat = await this.resolverCategoria(args.categoria);
             if (!cat) {
               return { erro: `Categoria '${args.categoria}' nao encontrada. Informe uma categoria existente.` };
             }
             categoriaId = cat.id;
+            categoriaNome = cat.descricao;
           } else {
-            categoriaId = (await this.resolverCategoria("Geral"))?.id;
+            const geral = await this.resolverCategoria("Geral");
+            categoriaId = geral?.id;
+            categoriaNome = geral?.descricao ?? "Geral";
+            usouCategoriaPadrao = Boolean(categoriaId);
+          }
+
+          if (typeof categoriaId !== "string" || !categoriaId.trim()) {
+            return {
+              precisaEsclarecimento: true,
+              erro: "A categoria do lancamento e obrigatoria. Informe uma categoria existente para gerar a previa.",
+            };
           }
 
           let cartaoCreditoId: string | null = null;
@@ -1113,6 +1160,11 @@ export class IaService {
               escopoLabel: `Recorrente (${frequencia}, dia ${diaVencimento})`,
               compartilhado: !naoCompartilhar,
               cartao: cartaoNome,
+              categoria: categoriaNome,
+              categoriaPadraoGeral: usouCategoriaPadrao || undefined,
+              avisoCategoriaPadrao: usouCategoriaPadrao
+                ? `Nenhuma categoria foi informada. Este lancamento sera gravado na categoria padrao "${categoriaNome}".`
+                : null,
             },
             payload: {
               descricao,
@@ -1773,6 +1825,11 @@ export class IaService {
       acoesRealizadas: [],
       previas: previasRascunho.map((p) => p.resumo),
     };
+    } finally {
+      if (adquiriuLockLocal) {
+        controleConcorrenciaIa.finalizar(usuarioId);
+      }
+    }
   }
 
   async cancelarAcao(previaId: string, usuarioId: string) {
@@ -1847,6 +1904,18 @@ export class IaService {
         mensagem = `Lancamento '${payload.descricao}' de R$ ${Number(payload.valor).toFixed(2)} cadastrado com sucesso.`;
       } else if (tipoAcao === "criar_recorrencia") {
         entidade = "recorrencia";
+        if (typeof payload.categoriaId !== "string" || !payload.categoriaId.trim()) {
+          return await invalidar(422, "A categoria do lancamento e obrigatoria. Informe uma categoria existente e solicite uma nova previa.");
+        }
+        let categoriasAtuaisRec: any[];
+        try {
+          categoriasAtuaisRec = await this.categoriaServ.buscarTodasCategorias();
+        } catch {
+          return await invalidar(409, "Nao foi possivel validar a categoria do lancamento. Solicite uma nova previa.");
+        }
+        if (!categoriasAtuaisRec?.some((c: any) => c.id === payload.categoriaId)) {
+          return await invalidar(409, "A categoria desta previa nao existe mais. Informe uma categoria existente e solicite uma nova previa.");
+        }
         const created = await this.recorrenciaServ.criarRecorrencia(
           {
             descricao: payload.descricao,

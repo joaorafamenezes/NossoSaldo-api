@@ -5,6 +5,7 @@ import { consultarIaSchema } from "../../schemas/ia/consultarIaSchema";
 import { configurarIaSchema } from "../../schemas/ia/configurarIaSchema";
 import { iaController } from "../../controllers/ia/iaController";
 import { limiteConsultaIa } from "../middlewares/limiteConsultaIa";
+import { bloqueioConsultaSimultaneaIa } from "../middlewares/bloqueioConsultaSimultaneaIa";
 
 const iaRouter = Router();
 
@@ -28,6 +29,7 @@ iaRouter.post(
   "/ia/consultas",
   validarToken,
   validateUser(consultarIaSchema),
+  bloqueioConsultaSimultaneaIa,
   limiteConsultaIa,
   (req, res, next) => iaController.consultar(req, res, next),
 );
