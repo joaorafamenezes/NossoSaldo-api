@@ -25,6 +25,7 @@ function resolveErrorCode(err: unknown, statusCode: number) {
     422: "VALIDATION_ERROR",
     429: "TOO_MANY_REQUESTS",
     503: "SERVICE_UNAVAILABLE",
+    504: "GATEWAY_TIMEOUT",
     500: "INTERNAL_SERVER_ERROR",
   };
 
@@ -72,7 +73,7 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   );
 
   if (statusCode >= 500) {
-    if ((statusCode === 502 || statusCode === 503) && isHttpError(err)) {
+    if ((statusCode === 502 || statusCode === 503 || statusCode === 504) && isHttpError(err)) {
       return res.status(statusCode).json({
         error: {
           code: errorCode,

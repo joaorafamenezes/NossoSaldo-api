@@ -123,6 +123,10 @@ export class PrismaFaturaCartaoRepository implements FaturaCartaoRepositoryPort 
             where: {
               deletedAt: null,
               origemLancamento: { not: "parcelado" },
+              OR: [
+                { responsavelId: usuarioId },
+                { naoCompartilhar: false },
+              ],
             },
             include: {
               categoria: true,
@@ -132,7 +136,13 @@ export class PrismaFaturaCartaoRepository implements FaturaCartaoRepositoryPort 
           },
           lancamentosBase: {
             where: {
-              gasto: { deletedAt: null },
+              gasto: {
+                deletedAt: null,
+                OR: [
+                  { responsavelId: usuarioId },
+                  { naoCompartilhar: false },
+                ],
+              },
             },
             include: {
               gasto: {
