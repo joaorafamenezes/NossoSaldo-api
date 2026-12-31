@@ -32,4 +32,16 @@ iaRouter.post(
   (req, res, next) => iaController.consultar(req, res, next),
 );
 
+iaRouter.post(
+  "/ia/acoes/:previaId/confirmar",
+  validarToken,
+  (req, res, next) => iaController.confirmarAcao(req, res, next),
+);
+
+iaRouter.post(
+  "/ia/acoes/:previaId/cancelar",
+  validarToken,
+  (req, res, next) => iaController.cancelarAcao(req, res, next),
+);
+
 export { iaRouter };

@@ -55,14 +55,25 @@ const forbiddenActionRules: Array<{ pattern: RegExp; resposta: string }> = [
     resposta: "Nao posso criar ou desvincular contas conjuntas pelo chat. Para gerenciar sua conta conjunta, acesse a tela Conta Conjunta no menu do NossoSaldo.",
   },
   {
-    pattern: /\b(exclu[ae]|delet[ae]|remov[ae]|apag[ae])\s+(a\s+)?categoria\b/i,
-    resposta: "Nao posso excluir categorias pelo chat. Para gerenciar ou excluir categorias, acesse a tela Categorias no menu do NossoSaldo.",
+    pattern: /\b(cri[ae]|cadastr[ae]|adicion[ae]|alter[ae]|edit[ae]|mud[ae]|exclu[ae]|delet[ae]|remov[ae]|apag[ae])\s+(a\s+|uma\s+|nova\s+)?categoria\b/i,
+    resposta: "Nao posso criar, alterar ou excluir categorias pelo chat. Para gerenciar categorias, acesse a tela Categorias no menu do NossoSaldo.",
+  },
+  {
+    pattern: /\b(cri[ae]|cadastr[ae]|adicion[ae]|alter[ae]|edit[ae]|exclu[ae]|delet[ae]|remov[ae]|apag[ae])\s+(um\s+|o\s+|meu\s+|novo\s+)?cart[aã]o(\s+de\s+cr[eé]dito)?(\s+novo)?\b/i,
+    resposta: "Nao posso criar, alterar ou excluir cartoes de credito pelo chat. Para gerenciar seus cartoes, acesse a tela Cartoes no menu do NossoSaldo.",
   },
   {
     pattern: /\b(alter[ae]|configur[ae]|remov[ae]|troc[ae])\s+(a\s+)?(chave\s+de\s+ia|configura[cç][aã]o\s+de\s+ia|modelo\s+de\s+ia)\b/i,
     resposta: "Nao posso alterar configuracoes de IA pelo chat. Administradores podem ajustar isso na tela Minha Conta > Inteligencia Artificial.",
   },
 ];
+
+const TEXTUAL_CONFIRMATION_PATTERN =
+  /^(sim|s|ok|okay|confirmo|confirmar|pode\s+confirmar|pode\s+fazer|pode\s+executar|pode\s+seguir|aceito|autorizo|concordo|claro|beleza|manda\s+ver|positivo)[.!\s]*$/i;
+
+export function isTextualConfirmationMessage(pergunta: string): boolean {
+  return TEXTUAL_CONFIRMATION_PATTERN.test(pergunta.trim());
+}
 
 export function validarProvedorEModelo(provedor: string, modelo: string) {
   if (!(PROVEDORES_IA_PERMITIDOS as readonly string[]).includes(provedor)) {
@@ -136,6 +147,11 @@ export function isValidCompetencia(comp: string): boolean {
   return mes >= 1 && mes <= 12;
 }
 
+const VALID_ESCOPOS_EDICAO = new Set(["THIS_ONLY", "THIS_AND_FUTURE", "ALL_SERIES"]);
+const VALID_ESCOPOS_EXCLUSAO = new Set(["THIS_ONLY", "THIS_AND_FUTURE", "ALL_UNPAID"]);
+const VALID_ACOES_FUTUROS_PAGOS = new Set(["PRESERVE", "DELETE"]);
+const VALID_FREQUENCIAS = new Set(["mensal", "anual", "semanal"]);
+
 export function parseArguments(argumentsJson: string): Record<string, any> {
   let raw: unknown;
   try {
@@ -150,25 +166,25 @@ export function parseArguments(argumentsJson: string): Record<string, any> {
 
   const parsed: Record<string, any> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    // E1-CA-01: ignorar qualquer parametro de identidade enviado pelo modelo
+    // E1-CA-01 / E2-CA-19: ignorar qualquer parametro de identidade enviado pelo modelo
     if (IDENTITY_FIELDS.has(key)) {
       continue;
     }
     parsed[key] = value;
   }
 
-  const dateFields = ["de", "ate", "dataVencimento", "novaDataVencimento", "dataPagamento"];
+  const dateFields = ["de", "ate", "dataVencimento", "novaDataVencimento", "dataPagamento", "dataInicio", "dataFim"];
   for (const field of dateFields) {
-    if (parsed[field] !== undefined) {
+    if (parsed[field] !== undefined && parsed[field] !== null) {
       if (typeof parsed[field] !== "string" || !isValidCalendarDate(parsed[field])) {
         throw new Error(`O argumento '${field}' deve estar no formato YYYY-MM-DD com uma data valida.`);
       }
     }
   }
 
-  const compFields = ["competencia", "mesAtual", "mesAnterior"];
+  const compFields = ["competencia", "mesAtual", "mesAnterior", "targetCompetencia"];
   for (const field of compFields) {
-    if (parsed[field] !== undefined) {
+    if (parsed[field] !== undefined && parsed[field] !== null) {
       if (typeof parsed[field] !== "string" || !isValidCompetencia(parsed[field])) {
         throw new Error(`O argumento '${field}' deve estar no formato YYYY-MM valido.`);
       }
@@ -177,6 +193,50 @@ export function parseArguments(argumentsJson: string): Record<string, any> {
 
   if (parsed.de && parsed.ate && parsed.de > parsed.ate) {
     throw new Error("O periodo informado e invalido.");
+  }
+
+  if (parsed.dataInicio && parsed.dataFim && parsed.dataInicio > parsed.dataFim) {
+    throw new Error("A data final da recorrencia nao pode ser anterior a data inicial.");
+  }
+
+  if (parsed.escopoEdicao !== undefined) {
+    if (typeof parsed.escopoEdicao !== "string" || !VALID_ESCOPOS_EDICAO.has(parsed.escopoEdicao)) {
+      throw new Error("O escopo de edicao deve ser THIS_ONLY, THIS_AND_FUTURE ou ALL_SERIES.");
+    }
+  }
+
+  if (parsed.escopoExclusao !== undefined) {
+    if (typeof parsed.escopoExclusao !== "string" || !VALID_ESCOPOS_EXCLUSAO.has(parsed.escopoExclusao)) {
+      throw new Error("O escopo de exclusao deve ser THIS_ONLY, THIS_AND_FUTURE ou ALL_UNPAID.");
+    }
+  }
+
+  if (parsed.acaoMesesFuturosPagos !== undefined) {
+    if (typeof parsed.acaoMesesFuturosPagos !== "string" || !VALID_ACOES_FUTUROS_PAGOS.has(parsed.acaoMesesFuturosPagos)) {
+      throw new Error("A acao para meses futuros pagos deve ser PRESERVE ou DELETE.");
+    }
+  }
+
+  if (parsed.frequencia !== undefined) {
+    if (typeof parsed.frequencia !== "string" || !VALID_FREQUENCIAS.has(parsed.frequencia)) {
+      throw new Error("A frequencia da recorrencia deve ser mensal, anual ou semanal.");
+    }
+  }
+
+  if (parsed.naoCompartilhar !== undefined && typeof parsed.naoCompartilhar !== "boolean") {
+    throw new Error("O campo naoCompartilhar deve ser booleano.");
+  }
+
+  if (parsed.diaVencimento !== undefined) {
+    if (typeof parsed.diaVencimento !== "number" || !Number.isInteger(parsed.diaVencimento) || parsed.diaVencimento < 1 || parsed.diaVencimento > 31) {
+      throw new Error("O dia de vencimento deve ser um inteiro entre 1 e 31.");
+    }
+  }
+
+  if (parsed.numeroParcela !== undefined) {
+    if (typeof parsed.numeroParcela !== "number" || !Number.isInteger(parsed.numeroParcela) || parsed.numeroParcela < 1 || parsed.numeroParcela > 48) {
+      throw new Error("O numero da parcela deve ser um inteiro entre 1 e 48.");
+    }
   }
 
   return parsed;

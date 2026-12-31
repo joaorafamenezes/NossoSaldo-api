@@ -63,6 +63,26 @@ class IaController {
       return next(error);
     }
   }
+
+  async confirmarAcao(req: Request, res: Response, next: NextFunction) {
+    try {
+      const payload = res.locals.payload as Token;
+      const resultado = await iaService.confirmarAcao(String(req.params.previaId), payload.id);
+      return sendSuccess(res, StatusCodes.OK, resultado);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async cancelarAcao(req: Request, res: Response, next: NextFunction) {
+    try {
+      const payload = res.locals.payload as Token;
+      const resultado = await iaService.cancelarAcao(String(req.params.previaId), payload.id);
+      return sendSuccess(res, StatusCodes.OK, resultado);
+    } catch (error) {
+      return next(error);
+    }
+  }
 }
 
 export const iaController = new IaController();
