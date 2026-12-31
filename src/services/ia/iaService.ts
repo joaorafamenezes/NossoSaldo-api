@@ -240,6 +240,10 @@ function criarSnapshotFatura(fatura: any) {
     valorTotal: Number(fatura.valorTotal ?? 0),
     dataPagamento: dateOnly(fatura.dataPagamento),
     updatedAt: fatura.updatedAt ? String(fatura.updatedAt) : null,
+    cartaoCreditoId: fatura.cartaoCreditoId ?? fatura.cartaoCredito?.id ?? null,
+    cartaoDescricao: fatura.cartaoCredito?.descricao ?? null,
+    cartaoUsuarioId: fatura.cartaoCredito?.usuarioId ?? fatura.cartaoCredito?.responsavelId ?? fatura.usuarioId ?? null,
+    cartaoUsuarioNome: fatura.cartaoCredito?.usuario?.nome ?? null,
   };
 }
 
@@ -251,6 +255,9 @@ function snapshotFaturaMudou(antes: Record<string, any> | null | undefined, atua
     || antes.valorTotal !== depois.valorTotal
     || antes.dataPagamento !== depois.dataPagamento
     || (antes.updatedAt && depois.updatedAt && antes.updatedAt !== depois.updatedAt)
+    || ["cartaoCreditoId", "cartaoDescricao", "cartaoUsuarioId", "cartaoUsuarioNome"].some(
+      (campo) => antes[campo] != null && antes[campo] !== (depois as Record<string, any>)[campo],
+    )
   );
 }
 
@@ -540,8 +547,31 @@ export class IaService {
     if (faturaId) {
       if (typeof this.faturaServ?.buscarExtratoFatura === "function") {
         try {
-          const extrato = await this.faturaServ.buscarExtratoFatura(faturaId, usuarioId);
-          if (extrato) return verificarAcessoFatura(extrato);
+          const extrato: any = await this.faturaServ.buscarExtratoFatura(faturaId, usuarioId);
+          if (extrato) {
+            // O extrato real devolve o cartao em "cartao", sem informar o titular.
+            // Busca o titular somente entre os cartoes acessiveis ao usuario autenticado.
+            const cartaoId = extrato.cartaoCreditoId ?? (extrato.cartao && typeof extrato.cartao === "object" ? extrato.cartao.id : undefined);
+            const temDono = Boolean(extrato.cartaoCredito?.usuarioId ?? extrato.cartaoCredito?.responsavelId ?? extrato.usuarioId);
+            if (!temDono && cartaoId && typeof this.cartaoServ?.listarCartoesCreditoPorUsuario === "function") {
+              const cartoes = await this.cartaoServ.listarCartoesCreditoPorUsuario(usuarioId);
+              const cartao: any = (cartoes ?? []).find((c: any) => c.id === cartaoId);
+              if (!cartao) return { status: "nao_encontrado" };
+              const dono = cartao.usuarioId ?? cartao.responsavelId ?? null;
+              if (!dono) return { status: "nao_encontrado" };
+              const nome = cartao.usuario?.nome ?? cartao.usuarioNome ?? nomesParceiros.get(dono) ?? null;
+              return verificarAcessoFatura({
+                ...extrato,
+                cartaoCredito: {
+                  id: cartao.id,
+                  descricao: cartao.descricao,
+                  usuarioId: dono,
+                  usuario: nome ? { nome } : undefined,
+                },
+              });
+            }
+            return verificarAcessoFatura(extrato);
+          }
         } catch {
           return { status: "nao_encontrado" };
         }
@@ -962,6 +992,13 @@ export class IaService {
             const geral = await this.resolverCategoria("Geral");
             categoriaId = geral?.id;
             categoriaNome = geral?.descricao ?? "Geral";
+          }
+
+          if (typeof categoriaId !== "string" || !categoriaId.trim()) {
+            return {
+              precisaEsclarecimento: true,
+              erro: "A categoria do lancamento e obrigatoria. Informe uma categoria existente para gerar a previa.",
+            };
           }
 
           let cartaoCreditoId: string | undefined;
@@ -1777,6 +1814,18 @@ export class IaService {
       let registroId: string | null = null;
 
       if (tipoAcao === "criar_gasto") {
+        if (typeof payload.categoriaId !== "string" || !payload.categoriaId.trim()) {
+          return await invalidar(422, "A categoria do lancamento e obrigatoria. Informe uma categoria existente e solicite uma nova previa.");
+        }
+        let categoriasAtuais: any[];
+        try {
+          categoriasAtuais = await this.categoriaServ.buscarTodasCategorias();
+        } catch {
+          return await invalidar(409, "Nao foi possivel validar a categoria do lancamento. Solicite uma nova previa.");
+        }
+        if (!categoriasAtuais?.some((c: any) => c.id === payload.categoriaId)) {
+          return await invalidar(409, "A categoria desta previa nao existe mais. Informe uma categoria existente e solicite uma nova previa.");
+        }
         const created = await this.gastoServ.criarGastoUsuarioLogado({
           descricao: payload.descricao,
           tipo: payload.tipo,

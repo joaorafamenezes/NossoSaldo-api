@@ -626,6 +626,16 @@ describe("IaService — Entrega E1 (Seguranca, Isolamento e Consultas)", () => {
         pagarFatura: jest.fn().mockResolvedValue({ id: "fat-bruno-1", status: "paga" }),
         reabrirFatura: jest.fn().mockResolvedValue({ id: "fat-bruno-1", status: "aberta" }),
       },
+      cartaoServ: {
+        listarCartoesCreditoPorUsuario: jest.fn().mockResolvedValue([
+          { id: "card-bruno", descricao: "Nubank", usuarioId: "bruno-id", usuario: { nome: "Bruno" } },
+        ]),
+      },
+      contaConjuntaServ: {
+        listarContasConjuntasPorUsuarioId: jest.fn().mockResolvedValue([
+          { id: "cc-1", usuario1Id: "ana-id", usuario2Id: "bruno-id" },
+        ]),
+      },
     });
 
     const provider = {

@@ -956,4 +956,238 @@ describe("IaService - Entrega E2 (escrita com previa, confirmacao, escopos e D11
     const outSnap = await svcSnap.consultar("pague a fatura", "ana");
     await expect(svcSnap.confirmarAcao(outSnap.previas[0].id, "ana")).rejects.toThrow(/mudaram/);
   });
+
+  describe("Rodada 2 do QA", () => {
+    function prepararFatura(dono = "bruno") {
+      const mocks = createMocks();
+      let ativa = true;
+      const estado = { status: "fechada", valorTotal: 500, dataPagamento: null as string | null };
+      const cartao = {
+        id: "card-b",
+        descricao: "Nubank Bruno",
+        usuarioId: dono,
+        usuario: { nome: dono === "ana" ? "Ana" : "Bruno Costa", email: "titular@example.com" },
+      };
+      // Formato real de faturaCartaoRepository.buscarExtratoFatura: usa "cartao", sem dono nem updatedAt.
+      const extrato = () => ({
+        id: "fat-real",
+        cartaoCreditoId: cartao.id,
+        competencia: new Date("2026-12-01T00:00:00.000Z"),
+        valorTotal: estado.valorTotal,
+        status: estado.status,
+        dataPagamento: estado.dataPagamento,
+        cartao: { id: cartao.id, descricao: cartao.descricao },
+        totalItens: 3,
+        itens: [
+          { id: "g1", descricao: "Compra compartilhada", valor: 200, responsavelId: dono, naoCompartilhar: false },
+          { id: "g2", descricao: "Item privado secreto", valor: 200, responsavelId: dono, naoCompartilhar: true },
+          { id: "l2", descricao: "Parcela privada secreta", valor: 100, responsavelId: dono, naoCompartilhar: true },
+        ],
+      });
+      const lista = () => ({
+        id: "fat-real",
+        cartaoCreditoId: cartao.id,
+        competencia: new Date("2026-12-01T00:00:00.000Z"),
+        valorTotal: estado.valorTotal,
+        status: estado.status,
+        dataPagamento: estado.dataPagamento,
+        updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+        cartaoCredito: cartao,
+        cartaoDescricao: cartao.descricao,
+        cartaoUsuarioId: dono,
+        cartaoUsuarioNome: cartao.usuario.nome,
+      });
+
+      mocks.contaConjuntaServ.listarContasConjuntasPorUsuarioId.mockImplementation(async () =>
+        ativa ? [{ usuario1Id: "ana", usuario2Id: "bruno", usuario2: { id: "bruno", nome: "Bruno Costa" } }] : [],
+      );
+      mocks.cartaoServ.listarCartoesCreditoPorUsuario.mockImplementation(async () =>
+        dono === "ana" || (dono === "bruno" && ativa) ? [cartao] : [],
+      );
+      mocks.faturaServ.listarFaturasPorUsuario.mockImplementation(async () =>
+        dono === "ana" || (dono === "bruno" && ativa) ? [lista()] : [],
+      );
+      mocks.faturaServ.buscarExtratoFatura.mockImplementation(async () => {
+        if (dono === "ana" || (dono === "bruno" && ativa)) return extrato();
+        // Defesa em profundidade: mesmo um extrato recebido indevidamente nao deve liberar acesso.
+        return extrato();
+      });
+
+      let retorno: any;
+
+      let service: any;
+      const executar = async (tool: string, args?: Record<string, any>) => {
+        const provider = {
+          responderComFuncoes: jest.fn(async ({ execute }: any) => {
+            retorno = await execute(tool, JSON.stringify(args ?? { faturaId: "fat-real", ...(tool === "pagar_fatura_cartao" ? { dataPagamento: "2026-12-10" } : {}) }));
+            return "Previa gerada.";
+          }),
+        };
+        if (!service) service = buildService(provider, mocks).service;
+        else (service as any).providerFactory = jest.fn().mockReturnValue(provider);
+        return await service.consultar("pague ou reabra a fatura", "ana");
+      };
+      return {
+        mocks, estado, cartao, executar,
+        desvincular: () => { ativa = false; },
+        getService: () => service,
+        getRetorno: () => retorno,
+      };
+    }
+
+    it.each([
+      ["pagar_fatura_cartao", "fechada"],
+      ["reabrir_fatura_cartao", "paga"],
+    ])("BUG-01 (E2-CA-16, E2-BDD-18/19): %s por faturaId mostra cartao e titular do parceiro sem itens privados", async (tool, status) => {
+      const ctx = prepararFatura();
+      ctx.estado.status = status;
+      const porId = await ctx.executar(tool);
+      expect(porId.previas).toHaveLength(1);
+      expect(porId.previas[0]).toMatchObject({
+        descricao: "Fatura 2026-12 - Nubank Bruno (Bruno Costa)",
+        cartao: "Nubank Bruno",
+        titularCartao: "Bruno Costa",
+        ehCartaoParceiro: true,
+        valor: 500,
+      });
+      const retornoId = JSON.stringify([porId, ctx.getRetorno()]);
+      expect(retornoId).not.toContain("secreto");
+      expect(retornoId).not.toContain("secreta");
+      expect(retornoId).not.toContain("titular@example.com");
+
+      const porNome = await ctx.executar(tool, { cartao: "Nubank Bruno", competencia: "2026-12" });
+      expect(porNome.previas[0]).toMatchObject({
+        cartao: porId.previas[0].cartao,
+        titularCartao: porId.previas[0].titularCartao,
+        ehCartaoParceiro: true,
+      });
+
+      const confirmacao = await ctx.getService().confirmarAcao(porId.previas[0].id, "ana");
+      expect(confirmacao.previa.status).toBe("confirmada");
+      expect(confirmacao.mensagem).toContain("Nubank Bruno");
+      if (tool === "pagar_fatura_cartao") {
+        expect(ctx.mocks.faturaServ.pagarFatura).toHaveBeenCalledWith("fat-real", expect.any(Object), "ana");
+      } else {
+        expect(ctx.mocks.faturaServ.reabrirFatura).toHaveBeenCalledWith("fat-real", "ana");
+      }
+      const outra = await ctx.getService().confirmarAcao(porNome.previas[0].id, "ana");
+      expect(outra.previa.status).toBe("confirmada");
+    });
+
+    it("BUG-01: consulta do extrato por faturaId continua filtrando itens privados", async () => {
+      const ctx = prepararFatura();
+      await ctx.executar("consultar_gastos_fatura", { faturaId: "fat-real" });
+      const retorno = JSON.stringify(ctx.getRetorno());
+      expect(retorno).toContain("Compra compartilhada");
+      expect(retorno).not.toContain("privado secreto");
+      expect(retorno).not.toContain("privada secreta");
+    });
+
+    it("BUG-01: fatura propria por faturaId mostra o cartao e nao marca como parceiro", async () => {
+      const ctx = prepararFatura("ana");
+      const res = await ctx.executar("pagar_fatura_cartao");
+      expect(res.previas[0]).toMatchObject({
+        cartao: "Nubank Bruno",
+        titularCartao: "Ana",
+        ehCartaoParceiro: false,
+      });
+    });
+
+    it("BUG-01: fatura por faturaId de terceiro nao gera previa", async () => {
+      const ctx = prepararFatura("carlos");
+      const res = await ctx.executar("pagar_fatura_cartao");
+      expect(res.previas).toHaveLength(0);
+      expect(ctx.getRetorno()).toEqual({ erro: "Fatura nao encontrada." });
+    });
+
+    it.each([
+      ["vinculo desfeito", (ctx: ReturnType<typeof prepararFatura>) => ctx.desvincular(), 404],
+      ["valor alterado", (ctx: ReturnType<typeof prepararFatura>) => { ctx.estado.valorTotal = 600; }, 409],
+      ["status alterado", (ctx: ReturnType<typeof prepararFatura>) => { ctx.estado.status = "paga"; }, 409],
+      ["cartao alterado", (ctx: ReturnType<typeof prepararFatura>) => { ctx.cartao.descricao = "Outro cartao"; }, 409],
+    ] as const)("BUG-01: confirmacao por faturaId recusa quando ha %s", async (_nome, alterar, statusCode) => {
+      const ctx = prepararFatura();
+      const res = await ctx.executar("pagar_fatura_cartao");
+      expect(res.previas).toHaveLength(1);
+      alterar(ctx);
+      await expect(ctx.getService().confirmarAcao(res.previas[0].id, "ana")).rejects.toMatchObject({ statusCode });
+      expect(ctx.mocks.faturaServ.pagarFatura).not.toHaveBeenCalled();
+    });
+
+    function prepararCriacao(categorias: any[], categoria?: string) {
+      const mocks = createMocks();
+      let atuais = categorias;
+      mocks.categoriaServ.buscarTodasCategorias.mockImplementation(async () => atuais);
+      mocks.gastoServ.criarGastoUsuarioLogado.mockImplementation(async (data: any) => {
+        if (!data.categoriaId) throw new Error("Argument 'categoria' is missing");
+        return { id: "novo", ...data };
+      });
+      let retorno: any;
+      const provider = {
+        responderComFuncoes: jest.fn(async ({ execute }: any) => {
+          retorno = await execute("criar_gasto", JSON.stringify({
+            descricao: "Lanche Gaveta",
+            valor: 35,
+            dataVencimento: "2026-12-15",
+            tipo: "despesa",
+            ...(categoria ? { categoria } : {}),
+          }));
+          return "Resposta.";
+        }),
+      };
+      const { service } = buildService(provider, mocks);
+      return {
+        mocks,
+        service,
+        consultar: () => service.consultar("cadastre um gasto de lanche", "ana"),
+        removerCategorias: () => { atuais = []; },
+        getRetorno: () => retorno,
+      };
+    }
+
+    it("BUG-02 (E2-CA-19): criar_gasto sem categoria e sem categoria Geral nao gera previa e pede a categoria", async () => {
+      const ctx = prepararCriacao([{ id: "cat-alim", descricao: "Alimentacao" }]);
+      const res = await ctx.consultar();
+      expect(res.previas).toHaveLength(0);
+      expect(ctx.getRetorno()).toMatchObject({
+        precisaEsclarecimento: true,
+        erro: expect.stringMatching(/categoria.*obrigatoria/i),
+      });
+      expect(ctx.mocks.previasStore.possuiPendentes("ana")).toBe(false);
+      expect(ctx.mocks.gastoServ.criarGastoUsuarioLogado).not.toHaveBeenCalled();
+    });
+
+    it("BUG-02: criar_gasto continua usando a categoria Geral quando ela existe", async () => {
+      const ctx = prepararCriacao([{ id: "cat-geral", descricao: "Geral" }]);
+      const res = await ctx.consultar();
+      expect(res.previas).toHaveLength(1);
+      await ctx.service.confirmarAcao(res.previas[0].id, "ana");
+      expect(ctx.mocks.gastoServ.criarGastoUsuarioLogado).toHaveBeenCalledWith(
+        expect.objectContaining({ categoriaId: "cat-geral", responsavelId: "ana" }),
+      );
+    });
+
+    it.each([undefined, "", "   "])("BUG-02: confirmar criar_gasto com categoria ausente (%p) retorna 422", async (categoriaId) => {
+      const ctx = prepararCriacao([{ id: "cat-geral", descricao: "Geral" }]);
+      const res = await ctx.consultar();
+      const armazenada = (ctx.mocks.previasStore as any).items.get(res.previas[0].id);
+      armazenada.payload.categoriaId = categoriaId;
+      await expect(ctx.service.confirmarAcao(res.previas[0].id, "ana")).rejects.toMatchObject({
+        statusCode: 422,
+        message: expect.stringMatching(/categoria.*obrigatoria/i),
+      });
+      expect(ctx.mocks.gastoServ.criarGastoUsuarioLogado).not.toHaveBeenCalled();
+    });
+
+    it("BUG-02: confirmar criar_gasto depois que a categoria foi excluida retorna 409", async () => {
+      const ctx = prepararCriacao([{ id: "cat-alim", descricao: "Alimentacao" }], "Alimentacao");
+      const res = await ctx.consultar();
+      ctx.removerCategorias();
+      await expect(ctx.service.confirmarAcao(res.previas[0].id, "ana")).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringMatching(/categoria.*nao.*existe|categoria.*disponivel/i),
+      });
+      expect(ctx.mocks.gastoServ.criarGastoUsuarioLogado).not.toHaveBeenCalled();
+    });
+  });
 });
